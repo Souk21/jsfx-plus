@@ -17,8 +17,10 @@
 #define CURSOR_BLINK_TIMER 2
 #define CURSOR_BLINK_TIMER_ZEROEVERY 3
 
-#define WIN32CURSES_CLASS_NAME "WDLCursesWindow"
-#define LWIN32CURSES_CLASS_NAME L"WDLCursesWindow"
+// differs from upstream's "WDLCursesWindow": SWELL uses the first registered creator that
+// matches, which would be the one from REAPER's own jsfx library when loaded as an extension
+#define WIN32CURSES_CLASS_NAME "JSFXPlusCursesWindow"
+#define LWIN32CURSES_CLASS_NAME L"JSFXPlusCursesWindow"
 
 static void doFontCalc(win32CursesCtx*, HDC);
 static void reInitializeContext(win32CursesCtx *ctx);
@@ -1032,7 +1034,9 @@ HWND curses_ControlCreator(HWND parent, const char *cname, int idx, const char *
 
   if (hw)
   {
-    SWELL_SetClassName(hw,WIN32CURSES_CLASS_NAME);
+    // only creating the control needs our own name. REAPER recognizes text fields by class name, and
+    // would run global shortcuts while typing if this wasn't upstream's
+    SWELL_SetClassName(hw,"WDLCursesWindow");
     SetWindowLong(hw,GWL_ID,idx);
     SetWindowPos(hw,HWND_TOP,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE);
     ShowWindow(hw,SW_SHOWNA);

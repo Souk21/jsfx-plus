@@ -195,6 +195,17 @@ static int acProc(MSG *msg, accelerator_register_t *ctx)
   return 0;
 }
 
+#ifdef _WIN32
+// REAPER only knows the code editor as a text field by its upstream class name (see curses_win32.cpp),
+// without this it would run global shortcuts while typing. on macOS/Linux the control reports the upstream name
+static int hwndInfoProc(HWND hwnd, INT_PTR info_type)
+{
+  char buf[128];
+  if (info_type == 0 && hwnd && GetClassName(hwnd,buf,sizeof(buf)) && !strcmp(buf,"JSFXPlusCursesWindow")) return 1;
+  return 0;
+}
+#endif
+
 static accelerator_register_t accelRec =
 {
   acProc,
@@ -320,6 +331,9 @@ void sx_provideAPIFunctionGetter(void *(*getFunc)(const char *name))
   if (plugin_register)
   {
     plugin_register("accelerator",&accelRec);
+#ifdef _WIN32
+    plugin_register("hwnd_info",(void *)hwndInfoProc);
+#endif
   }
 }
 

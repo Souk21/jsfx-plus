@@ -58,10 +58,10 @@ END
 
 IDD_JSDEBUG DIALOG DISCARDABLE  0, 0, 516, 250
 STYLE WS_MAXIMIZEBOX | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
-CAPTION "JS Development Environment"
+CAPTION "JS Development Environment (JSFX+)"
 FONT 8, "MS Shell Dlg"
 BEGIN
-    CONTROL         "",IDC_EDIT_RECT,"WDLCursesWindow",WS_TABSTOP,0,0,342,
+    CONTROL         "",IDC_EDIT_RECT,"JSFXPlusCursesWindow",WS_TABSTOP,0,0,342,
                     250
     PUSHBUTTON      "Full recompile/reset",IDC_BUTTON2,348,6,74,14
     PUSHBUTTON      "Refresh now",IDC_BUTTON1,348,24,50,14

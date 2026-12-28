@@ -4,10 +4,14 @@ UNAME_S := $(shell uname -s)
 PLUGIN_CFLAGS = -fPIC -DWDL_FFT_REALSIZE=8 -DSWELL_PROVIDED_BY_APP -DDYNAMIC_LICE -DFORCE_WIN32_CURSES
 ifeq ($(UNAME_S), Darwin)
   TARGET=jsfx.dylib
+  EXT_TARGET=reaper_jsfxplus.dylib
+  REAPER_RESOURCE_PATH ?= $(HOME)/Library/Application Support/REAPER
   SWELL_MODSTUB=swell-modstub.o
   LFLAGS=-ldl -framework Cocoa -shared
 else
   TARGET=jsfx.so
+  EXT_TARGET=reaper_jsfxplus.so
+  REAPER_RESOURCE_PATH ?= $(HOME)/.config/REAPER
   SWELL_MODSTUB=swell-modstub-generic.o
   LFLAGS=-ldl -shared
 endif
@@ -86,7 +90,16 @@ $(TARGET): $(SWELL_OBJS) $(JSFX_OBJS) $(EEL_OBJS) $(OBJS_STATIC)
 endif
 
 
+# installs as a REAPER extension. replaces the file rather than writing into it, since REAPER may have it loaded
+install: $(TARGET)
+	mkdir -p "$(REAPER_RESOURCE_PATH)/UserPlugins"
+	cp $(TARGET) "$(REAPER_RESOURCE_PATH)/UserPlugins/$(EXT_TARGET).tmp"
+	mv -f "$(REAPER_RESOURCE_PATH)/UserPlugins/$(EXT_TARGET).tmp" "$(REAPER_RESOURCE_PATH)/UserPlugins/$(EXT_TARGET)"
+
+uninstall:
+	rm -f "$(REAPER_RESOURCE_PATH)/UserPlugins/$(EXT_TARGET)"
+
 clean:
 	-rm -f -- $(TARGET) $(JSFX_OBJS) $(SWELL_OBJS) $(EEL_OBJS) res.rc_mac_menu res.rc_mac_dlg
 
-.PHONY: clean default
+.PHONY: clean default install uninstall
