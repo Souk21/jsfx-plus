@@ -189,6 +189,7 @@ private:
             if (!obj2) { dispose_element(obj1); break; }
             obj->m_object_names->Add(obj1->m_value);
             obj->m_array->Add(obj2);
+            dispose_element(obj1); // its string is owned by m_stringstore
           }
           else obj->m_array->Add(obj1);
 
@@ -220,7 +221,7 @@ private:
             {
               case '\n': break;
               case '\r': if (rdptr+1 < rdptr_end && rdptr[1] == '\n') rdptr++; break;
-              case '\\': m_tmp.Append("\""); break;
+              case '\\': m_tmp.Append("\\"); break;
               case '/':  m_tmp.Append("/"); break;
               case '"':  m_tmp.Append("\""); break;
               case '\'': m_tmp.Append("\'"); break;
