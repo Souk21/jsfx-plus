@@ -56,6 +56,7 @@ public:
     COLOR_TOPLINE = COLOR_PAIR(13),
     SYNTAX_FUNC2 = COLOR_PAIR(14),
     COLOR_SEARCHMATCH = COLOR_PAIR(16), // set in draw()
+    ATTR_OCCURRENCE = COLOR_PAIR(COLOR_PAIRS/2), // flag, the same colors with a lighter background. set in draw()
 #else
     SYNTAX_REGVAR = COLOR_PAIR(4),
     SYNTAX_KEYWORD = COLOR_PAIR(4),
@@ -149,6 +150,12 @@ protected:
   void onSearchChanged(); // search string or mode was edited
   void openSearch(uiState state);
   void drawLineMatches(int y, int line_n, const char *p);
+
+  // other occurrences of the selected text, or of the word at the cursor if there is no selection
+  WDL_FastString m_occur_string; // empty if none
+  bool m_occur_word; // only match whole words
+  bool updateOccurrences(); // returns true if changed, and a full draw() is needed
+  void drawLineOccurrences(int y, const char *p);
 
   void indentSelect(int amt);
   void removeSelect();

@@ -94,6 +94,7 @@ WDL_CursesEditor::WDL_CursesEditor(void *cursesCtx)
   m_curpane=0;
   m_scrollcap=0;
   m_scrollcap_yoffs=0;
+  m_occur_word=false;
   m_wheel_lasttime=0;
   m_wheel_amt[0]=m_wheel_amt[1]=0.0;
   m_wheel_xremain=m_wheel_yremain=0;
@@ -1216,9 +1217,123 @@ void WDL_CursesEditor::drawLineMatches(int y, int line_n, const char *p)
   attrset(A_NORMAL);
 }
 
+static bool isOccurWordChar(char c)
+{
+  return c > 0 && (isalnum_safe(c) || c == '_' || c == '.');
+}
+
+// finds the next identifier (including any namespace, and # or $ prefix) or number, returns false if none
+static bool nextOccurWord(const char *p, int *pos, int *start, int *end)
+{
+  int x = *pos;
+  while (p[x])
+  {
+    const int st = x;
+    if (p[x] == '#' || p[x] == '$') x++;
+    const int body = x;
+    while (isOccurWordChar(p[x])) x++;
+
+    int e = x;
+    while (e > body && p[e-1] == '.') e--; // end of a sentence in a comment
+    if (e > body)
+    {
+      *start = st;
+      *end = e;
+      *pos = x;
+      return true;
+    }
+    if (x == st) x++;
+  }
+  return false;
+}
+
+bool WDL_CursesEditor::updateOccurrences()
+{
+  WDL_FastString str;
+  bool word = false;
+
+  if (m_ui_state != UI_STATE_SEARCH && m_ui_state != UI_STATE_REPLACE) // these draw their own matches
+  {
+    if (m_selecting && (m_select_x1 != m_select_x2 || m_select_y1 != m_select_y2))
+    {
+      const WDL_FastString *s = m_select_y1 == m_select_y2 ? m_text.Get(m_select_y1) : NULL;
+      if (s)
+      {
+        const char *p = s->Get();
+        const int x1 = WDL_utf8_charpos_to_bytepos(p,wdl_min(m_select_x1,m_select_x2));
+        const int x2 = WDL_utf8_charpos_to_bytepos(p,wdl_max(m_select_x1,m_select_x2));
+        int x = x1;
+        while (x < x2 && (p[x] == ' ' || p[x] == '\t')) x++;
+        if (x < x2) str.Set(p+x1,x2-x1); // not only whitespace
+      }
+    }
+    else
+    {
+      const WDL_FastString *s = m_text.Get(m_curs_y);
+      if (s)
+      {
+        const char *p = s->Get();
+        const int curs = WDL_utf8_charpos_to_bytepos(p,m_curs_x);
+        int pos = 0, st, end;
+        while (nextOccurWord(p,&pos,&st,&end) && st <= curs) // if between two words (a#b), use the second
+        {
+          if (curs > end) continue;
+          const char c = p[st];
+          str.Set("");
+          if (c != '$' && c != '.' && (c < '0' || c > '9')) str.Set(p+st,end-st); // not numbers
+        }
+        word = str.GetLength() > 0;
+      }
+    }
+  }
+
+  if (word == m_occur_word && !strcmp(str.Get(),m_occur_string.Get())) return false;
+  m_occur_word = word;
+  m_occur_string.Set(str.Get());
+  return true;
+}
+
+void WDL_CursesEditor::drawLineOccurrences(int y, const char *p)
+{
+#ifdef WDL_IS_FAKE_CURSES
+  const int len = m_occur_string.GetLength(), cols = COLS;
+  if (!len || !CURSES_INSTANCE->m_framebuffer || y < 0 || y >= LINES) return;
+
+  win32CursesFB *row = CURSES_INSTANCE->m_framebuffer + y*cols;
+  const char *str = m_occur_string.Get();
+  const int plen = (int)strlen(p);
+  int pos = 0, bpos = 0, cpos = 0;
+  while (pos <= plen-len)
+  {
+    int st = pos, end = pos+len;
+    if (m_occur_word)
+    {
+      if (!nextOccurWord(p,&pos,&st,&end)) break;
+      if (end-st != len || strnicmp(p+st,str,len)) continue;
+    }
+    else
+    {
+      if (strnicmp(p+st,str,len)) { pos++; continue; }
+      pos = end;
+    }
+
+    const int x1 = cpos + WDL_utf8_bytepos_to_charpos(p+bpos,st-bpos);
+    const int x2 = x1 + WDL_utf8_bytepos_to_charpos(p+st,len);
+    bpos = end;
+    cpos = x2;
+
+    if (x1 >= m_offs_x+cols) break;
+    // the line was just drawn, so this area is already invalidated
+    for (int x = wdl_max(x1-m_offs_x,0); x < x2-m_offs_x && x < cols; x ++)
+      row[x] |= ((win32CursesFB)ATTR_OCCURRENCE) << 24;
+  }
+#endif
+}
+
 void WDL_CursesEditor::doDrawString(int y, int line_n, const char *p, int *c_comment_state)
 {
   draw_line_highlight(y,p,c_comment_state, line_n);
+  drawLineOccurrences(y,p);
   drawLineMatches(y,line_n,p);
 
   if (m_selecting)
@@ -1289,8 +1404,21 @@ void WDL_CursesEditor::draw(int lineidx)
       RGB((GetRValue(bg)*3+GetRValue(sel)*2)/5,
           (GetGValue(bg)*3+GetGValue(sel)*2)/5,
           (GetBValue(bg)*3+GetBValue(sel)*2)/5));
+
+    // move each background slightly towards the text color: lighter for dark themes, darker for light themes
+    for (int x = 0; x < ATTR_OCCURRENCE; x ++)
+    {
+      const int *src = CURSES_INSTANCE->colortab[x];
+      int *dest = CURSES_INSTANCE->colortab[x|ATTR_OCCURRENCE];
+      dest[0] = src[0];
+      dest[1] = RGB((GetRValue(src[1])*4+GetRValue(fg))/5,
+                    (GetGValue(src[1])*4+GetGValue(fg))/5,
+                    (GetBValue(src[1])*4+GetBValue(fg))/5);
+    }
   }
 #endif
+
+  if (updateOccurrences()) lineidx = -1; // other lines can be affected
 
   attrset(A_NORMAL);
 
@@ -3846,6 +3974,14 @@ void WDL_CursesEditor::RunEditor()
 
     if (onChar(thischar)) break;
     if (chk.isOK()) navUpdate();
+  }
+
+  if (!chk.isOK() || !CURSES_INSTANCE) return;
+  if (m_ui_state == UI_STATE_SAVE_AS_NEW || m_ui_state == UI_STATE_SAVE_ON_CLOSE) return; // don't draw over the prompt
+  if (updateOccurrences()) // cursor or selection moved
+  {
+    draw();
+    draw_status_state(); // also restores the terminal cursor
   }
 }
 
