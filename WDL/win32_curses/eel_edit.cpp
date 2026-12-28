@@ -1116,6 +1116,7 @@ void EEL_Editor::doParenMatching()
       m_curs_x=new_x;
       m_curs_y=new_y;
       m_want_x=-1;
+      if (m_ui_state == UI_STATE_MESSAGE) m_ui_state=UI_STATE_NORMAL; // clear any previous error
       draw();
       setCursor(1);
     }
@@ -2203,24 +2204,8 @@ void EEL_Editor::draw_top_line()
 {
   if (m_curs_x >= m_suggestion_x && m_curs_y == m_suggestion_y && m_suggestion.GetLength() && m_ui_state == UI_STATE_NORMAL)
   {
-    const char *p=m_suggestion.Get();
-    char str[512];
-    if (WDL_utf8_get_charlen(m_suggestion.Get()) > COLS)
-    {
-      int l = WDL_utf8_charpos_to_bytepos(m_suggestion.Get(),COLS-4);
-      if (l > sizeof(str)-6) l = sizeof(str)-6;
-      lstrcpyn(str, m_suggestion.Get(), l+1);
-      strcat(str, "...");
-      p=str;
-    }
-
-    attrset(COLOR_TOPLINE|A_BOLD);
-    bkgdset(COLOR_TOPLINE);
-    move(0, 0);
-    addstr(p);
-    clrtoeol();
-    attrset(0);
-    bkgdset(0);
+    draw_tabs();
+    setTopLineText(m_suggestion.Get(),false);
   }
   else
   {
@@ -2230,6 +2215,12 @@ void EEL_Editor::draw_top_line()
   }
 }
 
+
+void EEL_Editor::setInfoExpanded(int which)
+{
+  if (which && m_suggestion_hwnd) DestroyWindow(m_suggestion_hwnd);
+  WDL_CursesEditor::setInfoExpanded(which);
+}
 
 void EEL_Editor::onRightClick(HWND hwnd)
 {

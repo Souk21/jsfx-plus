@@ -87,6 +87,10 @@ WDL_CursesEditor::WDL_CursesEditor(void *cursesCtx)
   m_wheel_lasttime=0;
   m_wheel_amt[0]=m_wheel_amt[1]=0.0;
   m_wheel_xremain=m_wheel_yremain=0;
+
+  m_topline_offs=m_message_offs=0;
+  m_info_expanded=INFO_NONE;
+  m_info_expanded_y=m_info_expanded_h=0;
   
   m_filelastmod=0;
   m_status_lastlen=0;
@@ -161,6 +165,7 @@ int WDL_CursesEditor::getVisibleLines() const { return LINES-m_bottom_margin-m_t
 
 int WDL_CursesEditor::getCursorColumn() const
 {
+  if (m_info_expanded) return COLS;
   const int col = m_curs_x-m_offs_x;
   return col >= 0 && col < COLS ? col : COLS; // move() would clamp negative values to the first column
 }
@@ -205,6 +210,79 @@ void WDL_CursesEditor::scrollHorizontally(int amt)
   m_offs_x = offs;
   draw();
   draw_status_state(); // moves the terminal cursor, without scrolling back to it
+}
+
+bool WDL_CursesEditor::onInfoMouseMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+  if (!CURSES_INSTANCE || CURSES_INSTANCE->m_font_h < 1) return false;
+
+  POINT p = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
+  switch (uMsg)
+  {
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL:
+      if (GetCapture() == hwnd || (GetAsyncKeyState(VK_CONTROL)&0x8000)) return false;
+      GetCursorPos(&p);
+      ScreenToClient(hwnd,&p);
+    break;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:
+    break;
+    default:
+    return false;
+  }
+
+  const int y = p.y < 0 ? -1 : p.y / CURSES_INSTANCE->m_font_h;
+  int which = INFO_NONE;
+  if (m_info_expanded)
+  {
+    if (y >= m_info_expanded_y && y < m_info_expanded_y + m_info_expanded_h) which = m_info_expanded;
+  }
+  else if (m_top_margin > 0 && y == m_top_margin-1) which = INFO_TOPLINE;
+  else if (isMessageVisible() && y == getMessageLine() && isInfoTooLong(INFO_MESSAGE)) which = INFO_MESSAGE;
+
+  switch (uMsg)
+  {
+    case WM_LBUTTONDOWN:
+      if (m_info_expanded) setInfoExpanded(INFO_NONE);
+      else if (which && isInfoTooLong(which)) setInfoExpanded(which);
+    return which != INFO_NONE;
+
+    case WM_LBUTTONDBLCLK:
+    return which != INFO_NONE; // the first click already toggled it
+
+    case WM_RBUTTONDOWN:
+      if (m_info_expanded) setInfoExpanded(INFO_NONE);
+    return false;
+  }
+
+  // mouse wheel, either direction
+  if (!which) return false;
+  if (m_info_expanded) return true;
+  if (!isInfoTooLong(which)) return false;
+
+  int amt = (short)HIWORD(wParam);
+  const int axis = uMsg == WM_MOUSEHWHEEL ? 1 : 0;
+#ifdef _WIN32
+  if (!axis)
+#endif
+    amt = -amt; // wheel down scrolls right. for horizontal, SWELL: positive is left
+  if (!updateWheelAxis(axis,amt)) return true;
+
+  m_wheel_xremain += amt;
+  const int cols = m_wheel_xremain/20;
+  m_wheel_xremain -= cols*20;
+  if (cols)
+  {
+    int *offs = which == INFO_TOPLINE ? &m_topline_offs : &m_message_offs;
+    const int len = WDL_utf8_get_charlen((which == INFO_TOPLINE ? &m_topline_text : &m_message)->Get());
+    const int maxoffs = wdl_max(len-COLS,0);
+    *offs = wdl_clamp(wdl_min(*offs,maxoffs) + cols,0,maxoffs);
+    drawInfoLine(which);
+    draw_status_state(); // moves the terminal cursor back
+  }
+  return true;
 }
 
 LRESULT WDL_CursesEditor::onMouseMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
@@ -786,7 +864,14 @@ void WDL_CursesEditor::draw_status_state()
 
   int len=strlen(str);
   int x=COLS-len-1;
-  if (!*whichpane)
+  if (line == getMessageLine() && isMessageVisible() &&
+      (m_info_expanded == INFO_MESSAGE || WDL_utf8_get_charlen(m_message.Get()) >= x))
+  {
+    // don't draw over the message
+    m_status_lastlen=0;
+    len=0;
+  }
+  else if (!*whichpane)
   {
     if (len < m_status_lastlen)
     {
@@ -802,8 +887,11 @@ void WDL_CursesEditor::draw_status_state()
     m_status_lastlen=0;
   }
 
-  mvaddnstr(line, x, str, len);
-  clrtoeol();
+  if (len>0)
+  {
+    mvaddnstr(line, x, str, len);
+    clrtoeol();
+  }
 
   attrset(0);
   bkgdset(0);  
@@ -909,19 +997,9 @@ void WDL_CursesEditor::draw_message(const char *str)
   
   int l=strlen(str);
   if (l && m_ui_state == UI_STATE_NORMAL) m_ui_state=UI_STATE_MESSAGE;
-  if (l > COLS-2) l=COLS-2;
-  if (str[0]) 
-  {
-    attrset(COLOR_MESSAGE);
-    bkgdset(COLOR_MESSAGE);
-  }
-  mvaddnstr(LINES-(m_bottom_margin>1?2:1),0,str,l);
-  clrtoeol();
-  if (str[0])
-  {
-    attrset(0);
-    bkgdset(0);
-  }   
+  m_message.Set(str);
+  m_message_offs=0;
+  drawInfoLine(INFO_MESSAGE);
 
   int paney[2], paneh[2];
   GetPaneDims(paney, paneh);
@@ -931,6 +1009,136 @@ void WDL_CursesEditor::draw_message(const char *str)
   if (line >= paney[m_curpane] && line < paney[m_curpane]+paneh[m_curpane]) move(line, col);
 }
 
+
+int WDL_CursesEditor::getMessageLine() const { return LINES-(m_bottom_margin>1?2:1); }
+
+bool WDL_CursesEditor::isInfoTooLong(int which) const
+{
+  const char *str = (which == INFO_TOPLINE ? &m_topline_text : &m_message)->Get();
+  return strchr(str,'\n') || WDL_utf8_get_charlen(str) > COLS;
+}
+
+void WDL_CursesEditor::drawInfoLine(int which)
+{
+  const bool top = which == INFO_TOPLINE;
+  const char *str = (top ? &m_topline_text : &m_message)->Get();
+
+  if (top || *str)
+  {
+    attrset(top ? (COLOR_TOPLINE|A_BOLD) : COLOR_MESSAGE);
+    bkgdset(top ? COLOR_TOPLINE : COLOR_MESSAGE);
+  }
+  move(top ? wdl_max(m_top_margin-1,0) : getMessageLine(),0);
+
+  const int len = WDL_utf8_get_charlen(str), w = COLS;
+  int start = wdl_clamp(top ? m_topline_offs : m_message_offs,0,wdl_max(len-w,0));
+  int end = wdl_min(start+w,len);
+  const bool more_left = w >= 8 && start > 0, more_right = w >= 8 && end < len;
+  if (more_left)
+  {
+    addstr("...");
+    start += 3;
+  }
+  if (more_right) end -= 3;
+
+  const int startb = WDL_utf8_charpos_to_bytepos(str,start);
+  addnstr(str+startb,WDL_utf8_charpos_to_bytepos(str,end)-startb);
+  if (more_right) addstr("...");
+  clrtoeol();
+
+  attrset(0);
+  bkgdset(0);
+}
+
+// returns length in bytes of the next line of wrapped text
+static int getWrappedLineLen(const char *str, int maxw)
+{
+  int i = 0, cnt = 0, brk = 0;
+  while (str[i] && str[i] != '\r' && str[i] != '\n')
+  {
+    if (cnt++ >= maxw) return brk > 0 && str[i] != ' ' ? brk : i;
+    const char c = str[i];
+    i += wdl_utf8_parsechar(str+i,NULL);
+    if (c == ' ' || c == ',' || c == '/' || c == '\\') brk = i;
+  }
+  return i;
+}
+
+static const char *skipWrappedLine(const char *str, int len)
+{
+  str += len;
+  if (*str == '\r' || *str == '\n')
+  {
+    if (*str == '\r' && str[1] == '\n') str++;
+    return str+1;
+  }
+  while (*str == ' ') str++;
+  return str;
+}
+
+void WDL_CursesEditor::drawInfoExpanded()
+{
+  if (!m_info_expanded) return;
+
+  const bool top = m_info_expanded == INFO_TOPLINE;
+  if ((!top && !isMessageVisible()) || !isInfoTooLong(m_info_expanded))
+  {
+    m_info_expanded = INFO_NONE;
+    return;
+  }
+
+  const char *str = (top ? &m_topline_text : &m_message)->Get();
+  const int w = wdl_max(COLS-2,1); // scrollbar is drawn over the last columns
+  const int topy = wdl_max(m_top_margin-1,0), msgy = getMessageLine();
+  const int maxh = wdl_max(top ? msgy-topy : msgy-m_top_margin+1,1);
+
+  int h = 0;
+  const char *p;
+  for (p = str; *p; p = skipWrappedLine(p,getWrappedLineLen(p,w))) h++;
+  const bool cut = h > maxh;
+  if (cut) h = maxh;
+
+  m_info_expanded_y = top ? topy : msgy-h+1;
+  m_info_expanded_h = h;
+
+  attrset(top ? (COLOR_TOPLINE|A_BOLD) : COLOR_MESSAGE);
+  bkgdset(top ? COLOR_TOPLINE : COLOR_MESSAGE);
+  p = str;
+  for (int i = 0; i < h; i ++)
+  {
+    const int len = getWrappedLineLen(p,w);
+    move(m_info_expanded_y+i,0);
+    addnstr(p,len);
+    clrtoeol();
+    if (cut && i == h-1)
+    {
+      const int l = WDL_utf8_bytepos_to_charpos(p,len);
+      move(m_info_expanded_y+i,wdl_max(wdl_min(l,w-3),0));
+      addstr("...");
+    }
+    p = skipWrappedLine(p,len);
+  }
+  attrset(0);
+  bkgdset(0);
+}
+
+void WDL_CursesEditor::setInfoExpanded(int which)
+{
+  if (which == m_info_expanded) return;
+  m_info_expanded = which;
+  draw();
+  draw_status_state();
+}
+
+void WDL_CursesEditor::setTopLineText(const char *str, bool show_end)
+{
+  if (strcmp(str,m_topline_text.Get()))
+  {
+    m_topline_text.Set(str);
+    m_topline_offs = show_end ? 0x7fffffff : 0;
+  }
+  drawInfoLine(INFO_TOPLINE);
+}
 
 void WDL_CursesEditor::draw_line_highlight(int y, const char *p, int *c_comment_state, int line_n)
 {
@@ -1116,10 +1324,13 @@ void WDL_CursesEditor::draw(int lineidx)
     }
 #undef BOLD
     clrtoeol();
+    if (isMessageVisible()) drawInfoLine(INFO_MESSAGE); // stays until the next key or click
   }
 
   attrset(0);
   bkgdset(0);
+
+  drawInfoExpanded();
 
   __curses_invalidatefull((win32CursesCtx*)m_cursesCtx,true);
 }
@@ -2995,18 +3206,23 @@ void WDL_CursesEditor::RunEditor()
     int thischar = getch();
     if (thischar==ERR) break;
 
+    if (m_info_expanded)
+    {
+      setInfoExpanded(INFO_NONE);
+      if (thischar==27) continue;
+    }
+
     if (onChar(thischar)) break;
   }
 }
 
-void WDL_CursesEditor::draw_top_line()
+void WDL_CursesEditor::draw_tabs()
 {
-  int ypos=0;
   if (m_top_margin > 1)
   {
     int xpos=0;
     int x;
-    move(ypos++,0);
+    move(0,0);
     const int cnt= GetTabCount();
     int tsz=16;
     // this is duplicated in onMouseMessage
@@ -3054,21 +3270,12 @@ void WDL_CursesEditor::draw_top_line()
     }
     if (xpos < COLS) clrtoeol();
   }
-  attrset(COLOR_TOPLINE|A_BOLD);
-  bkgdset(COLOR_TOPLINE);
-  const char *p=GetFileName();
-  move(ypos,0);
-  if (COLS>4)
-  {
-    const int pl = (int) strlen(p);
-    if (pl > COLS-1 && COLS > 4)
-    {
-      addstr("...");
-      p+=pl - (COLS-1) + 4;
-    }
-    addstr(p);
-  }
-  clrtoeol();
+}
+
+void WDL_CursesEditor::draw_top_line()
+{
+  draw_tabs();
+  setTopLineText(GetFileName(),true);
 }
 
 void WDL_CursesEditor::OpenFileInTab(const char *fnp)

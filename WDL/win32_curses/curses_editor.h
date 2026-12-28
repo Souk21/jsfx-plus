@@ -82,6 +82,23 @@ protected:
   void getLinesFromClipboard(WDL_FastString &buf, WDL_PtrList<const char> &lines);
 
   void draw_message(const char *str);
+
+  // the top line and the message line can be scrolled and expanded if their text doesn't fit
+  enum { INFO_NONE=0, INFO_TOPLINE, INFO_MESSAGE };
+  int getMessageLine() const;
+  bool isMessageVisible() const { return m_ui_state == UI_STATE_MESSAGE && m_message.GetLength(); }
+  bool isInfoTooLong(int which) const;
+  void drawInfoLine(int which);
+  void drawInfoExpanded(); // draws over the code, called at the end of draw()
+  virtual void setInfoExpanded(int which); // INFO_NONE to close
+  void setTopLineText(const char *str, bool show_end); // show_end: if too long, initially show the end rather than the start
+  void draw_tabs();
+
+  WDL_FastString m_topline_text, m_message; // as last drawn
+  int m_topline_offs, m_message_offs; // scroll position in characters, can be past the end
+  int m_info_expanded; // INFO_*
+  int m_info_expanded_y, m_info_expanded_h;
+
   void draw_status_state();
 
   virtual const char *sh_tokenize(const char **ptr, const char *endptr, int *lenOut, int *state) {
@@ -96,11 +113,13 @@ protected:
 #ifdef WDL_IS_FAKE_CURSES
   bool updateWheelAxis(int axis, int amt); // axis: 0=vertical, 1=horizontal. returns false if the other axis is being scrolled
   void scrollHorizontally(int amt); // in columns, does not move the edit cursor
+  bool onInfoMouseMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam); // returns true if handled
   virtual LRESULT onMouseMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
   static LRESULT _onMouseMessage(void *user_data, HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
   {
-    if (user_data) return ((WDL_CursesEditor*)user_data)->onMouseMessage(hwnd,uMsg,wParam,lParam);
-    return 0;
+    WDL_CursesEditor *ed = (WDL_CursesEditor*)user_data;
+    if (!ed || ed->onInfoMouseMessage(hwnd,uMsg,wParam,lParam)) return 0;
+    return ed->onMouseMessage(hwnd,uMsg,wParam,lParam);
   }
 #endif
   

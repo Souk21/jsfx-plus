@@ -137,6 +137,7 @@ public:
   virtual int fuzzy_match(const char *codestr, const char *refstr); // returns score
 
   virtual void draw_top_line();
+  virtual void setInfoExpanded(int which);
 
   virtual void open_import_line();
 
