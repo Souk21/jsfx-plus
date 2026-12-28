@@ -111,7 +111,12 @@ typedef struct win32CursesCtx
 
   int *user_colortab; // cycle the high byte of the first entry to force an update of colortab
   int user_colortab_lastfirstval;
+
+  bool want_left_margin; // set before creating the window to have blank space (one character wide) to the left of column 0
 } win32CursesCtx;
+
+// in pixels. mouse coordinates passed to onMouseMessage() already have this subtracted
+static inline int curses_get_left_margin(const win32CursesCtx *ctx) { return ctx->want_left_margin ? ctx->m_font_w : 0; }
 
 extern win32CursesCtx g_curses_context; // declare this if you need it
 extern int *curses_win32_global_user_colortab;

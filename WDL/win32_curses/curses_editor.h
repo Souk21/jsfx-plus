@@ -94,6 +94,8 @@ protected:
   }
 
 #ifdef WDL_IS_FAKE_CURSES
+  bool updateWheelAxis(int axis, int amt); // axis: 0=vertical, 1=horizontal. returns false if the other axis is being scrolled
+  void scrollHorizontally(int amt); // in columns, does not move the edit cursor
   virtual LRESULT onMouseMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
   static LRESULT _onMouseMessage(void *user_data, HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
   {
@@ -171,6 +173,10 @@ protected:
 
   int m_scrollcap; // 1=top, 2=bottom, 3=divider
   int m_scrollcap_yoffs;
+
+  unsigned int m_wheel_lasttime; // GetTickCount()
+  double m_wheel_amt[2]; // recent vertical, horizontal wheel movement
+  int m_wheel_xremain, m_wheel_yremain; // wheel movement too small to have scrolled yet
   
   int m_curpane;
   double m_pane_div;
@@ -178,6 +184,7 @@ protected:
   int m_status_lastlen; // status line right hand text length, if any
 
   int GetPaneDims(int* paney, int* paneh);
+  int getCursorColumn() const; // on screen, or COLS (not drawn) if scrolled out of view or info line is expanded
 
   int m_line_editor_edited;
   void run_line_editor(int c, WDL_FastString *fs);

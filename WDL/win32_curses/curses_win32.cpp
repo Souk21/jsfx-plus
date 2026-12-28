@@ -32,9 +32,10 @@ static void m_InvalidateArea(win32CursesCtx *ctx, int sx, int sy, int ex, int ey
   if (!ctx->m_hwnd || (ctx->need_redraw&4)) return;
 
   RECT r;
-  r.left=sx*ctx->m_font_w;
+  const int leftmarg=curses_get_left_margin(ctx);
+  r.left=sx > 0 ? leftmarg+sx*ctx->m_font_w : 0; // column 0 includes the margin
   r.top=sy*ctx->m_font_h;
-  r.right=ex*ctx->m_font_w;
+  r.right=leftmarg+ex*ctx->m_font_w;
   r.bottom=ey*ctx->m_font_h;
   InvalidateRect(ctx->m_hwnd,&r,FALSE);
 }
@@ -246,7 +247,7 @@ static void m_reinit_framebuffer(win32CursesCtx *ctx)
     GetClientRect(ctx->m_hwnd,&r);
 
     ctx->lines=r.bottom / ctx->m_font_h;
-    ctx->cols=r.right / ctx->m_font_w;
+    ctx->cols=(r.right - curses_get_left_margin(ctx)) / ctx->m_font_w;
     if (ctx->lines<1) ctx->lines=1;
     if (ctx->cols<1) ctx->cols=1;
     ctx->m_cursor_x=0;
@@ -264,6 +265,9 @@ static void m_reinit_framebuffer(win32CursesCtx *ctx)
 }
 #ifndef WM_MOUSEWHEEL
 #define WM_MOUSEWHEEL 0x20A
+#endif
+#ifndef WM_MOUSEHWHEEL
+#define WM_MOUSEHWHEEL 0x20E
 #endif
 
 LRESULT CALLBACK cursesWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
@@ -342,6 +346,7 @@ LRESULT CALLBACK cursesWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
   case WM_CAPTURECHANGED:
   case WM_MOUSEMOVE:
   case WM_MOUSEWHEEL:
+  case WM_MOUSEHWHEEL:
   case WM_LBUTTONDBLCLK:
   case WM_RBUTTONDBLCLK:
   case WM_MBUTTONDBLCLK:
@@ -364,6 +369,8 @@ LRESULT CALLBACK cursesWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
 
       return 1;
     }
+    if (ctx->want_left_margin && uMsg != WM_MOUSEWHEEL && uMsg != WM_MOUSEHWHEEL && uMsg != WM_CAPTURECHANGED)
+      lParam = MAKELPARAM((short)LOWORD(lParam) - curses_get_left_margin(ctx), HIWORD(lParam));
     if (ctx && ctx->onMouseMessage) return ctx->onMouseMessage(ctx->user_data,hwnd,uMsg,wParam,lParam);
   return 0;
 
@@ -373,7 +380,7 @@ LRESULT CALLBACK cursesWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
       POINT p;
       GetCursorPos(&p);
       ScreenToClient(hwnd, &p);
-      p.x /= ctx->m_font_w;
+      p.x = (p.x - curses_get_left_margin(ctx)) / ctx->m_font_w;
       p.y /= ctx->m_font_h;
 
       const int topmarg=ctx->scrollbar_topmargin;
@@ -452,11 +459,7 @@ LRESULT CALLBACK cursesWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
             ctx->drew_scrollbar[0]=ctx->drew_scrollbar[1]=0;
             if (ctx->want_scrollbar > 0)
             {
-              RECT cr;
-              GetClientRect(hwnd, &cr);
-              double cf=(double)cr.right/(double)ctx->m_font_w-(double)ctx->cols;
-              int ws=ctx->want_scrollbar;
-              if (cf < 0.5) ++ws;
+              const int ws=ctx->want_scrollbar;
 
               int i;
               for (i=0; i < 2; ++i)
@@ -486,7 +489,10 @@ LRESULT CALLBACK cursesWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
 #endif
             const win32CursesFB *ptr=(const win32CursesFB*)ctx->m_framebuffer;
             RECT updr=r;
+            const int leftmarg=curses_get_left_margin(ctx);
 
+            r.left -= leftmarg;
+            r.right -= leftmarg;
             r.left /= ctx->m_font_w;
             r.top /= ctx->m_font_h;
             r.bottom += ctx->m_font_h-1;
@@ -517,7 +523,7 @@ LRESULT CALLBACK cursesWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
 
             if (ctx->m_framebuffer) for (y = r.top; y < r.bottom; y ++, ypos+=ctx->m_font_h, ptr += ctx->cols)
             {
-              int x = r.left,xpos = r.left * ctx->m_font_w;
+              int x = r.left,xpos = leftmarg + r.left * ctx->m_font_w;
 
               const win32CursesFB *p = ptr + r.left;
 
@@ -636,7 +642,26 @@ LRESULT CALLBACK cursesWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
               }
             }
 
-            int ex=ctx->cols*ctx->m_font_w;
+            if (updr.left < leftmarg)
+            {
+              for (y = r.top; y < r.bottom; y ++)
+              {
+                int attr = 0;
+                if (ctx->m_framebuffer)
+                {
+                  const win32CursesFB *row = ctx->m_framebuffer + y * ctx->cols;
+                  attr = row[0]>>24;
+
+                  // in panes, only extend the color of the first column if it spans the line (not selections etc)
+                  if (((y >= paney[0] && y < paney[0]+paneh[0]) || (y >= paney[1] && y < paney[1]+paneh[1])) &&
+                      attr != (int)(row[ctx->cols-1]>>24)) attr = 0;
+                }
+                RECT tr = { updr.left, y*ctx->m_font_h, leftmarg, (y+1)*ctx->m_font_h };
+                FillRect(hdc, &tr, bgbrushes[attr&((COLOR_PAIRS << NUM_ATTRBITS)-1)]);
+              }
+            }
+
+            int ex=leftmarg+ctx->cols*ctx->m_font_w;
             int ey=ctx->lines*ctx->m_font_h;
 
             int anyscrollw=wdl_max(ctx->drew_scrollbar[0], ctx->drew_scrollbar[1]);
@@ -644,6 +669,8 @@ LRESULT CALLBACK cursesWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
             {
               HBRUSH sb1=CreateSolidBrush(RGB(128,128,128));
               HBRUSH sb2=CreateSolidBrush(RGB(96, 96, 96));
+              RECT cr;
+              GetClientRect(hwnd, &cr);
               int i;
               for (i=0; i < 2; ++i)
               {
@@ -651,7 +678,14 @@ LRESULT CALLBACK cursesWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
                 {
                   int scrolly=paney[i]*ctx->m_font_h+ctx->scroll_y[i];
                   int scrollh=ctx->scroll_h[i];
-                  RECT tr = { ex-ctx->drew_scrollbar[i]*ctx->m_font_w, paney[i]*ctx->m_font_h, updr.right, wdl_min(scrolly, updr.bottom) };
+
+                  // scrollbar is flush with the right edge of the window, fill any gap between it and the text
+                  const int textr=ex-ctx->drew_scrollbar[i]*ctx->m_font_w;
+                  const int sbx=wdl_max(textr, cr.right-ctx->drew_scrollbar[i]*ctx->m_font_w);
+                  RECT gr = { textr, paney[i]*ctx->m_font_h, sbx, (paney[i]+paneh[i])*ctx->m_font_h };
+                  if (gr.right > gr.left) FillRect(hdc, &gr, bgbrushes[0]);
+
+                  RECT tr = { sbx, paney[i]*ctx->m_font_h, wdl_max(cr.right,sbx), wdl_min(scrolly, updr.bottom) };
                   if (tr.bottom > tr.top) FillRect(hdc, &tr, sb1);
                   tr.top=wdl_max(updr.top, scrolly);
                   tr.bottom=wdl_min(updr.bottom, scrolly+scrollh);

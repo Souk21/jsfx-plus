@@ -44,6 +44,9 @@ static const char *searchmode_desc(int mode)
 #ifndef WM_MOUSEWHEEL
 #define WM_MOUSEWHEEL 0x20A
 #endif
+#ifndef WM_MOUSEHWHEEL
+#define WM_MOUSEHWHEEL 0x20E
+#endif
 
 static void __curses_onresize(win32CursesCtx *ctx)
 {
@@ -81,6 +84,9 @@ WDL_CursesEditor::WDL_CursesEditor(void *cursesCtx)
   m_curpane=0;
   m_scrollcap=0;
   m_scrollcap_yoffs=0;
+  m_wheel_lasttime=0;
+  m_wheel_amt[0]=m_wheel_amt[1]=0.0;
+  m_wheel_xremain=m_wheel_yremain=0;
   
   m_filelastmod=0;
   m_status_lastlen=0;
@@ -153,7 +159,54 @@ int  WDL_CursesEditor::GetPaneDims(int* paney, int* paneh) // returns ypos of di
 int WDL_CursesEditor::getVisibleLines() const { return LINES-m_bottom_margin-m_top_margin; }
 
 
+int WDL_CursesEditor::getCursorColumn() const
+{
+  const int col = m_curs_x-m_offs_x;
+  return col >= 0 && col < COLS ? col : COLS; // move() would clamp negative values to the first column
+}
+
 #ifdef WDL_IS_FAKE_CURSES
+bool WDL_CursesEditor::updateWheelAxis(int axis, int amt)
+{
+  // trackpads send both axes for most gestures, follow whichever has moved more recently
+  const int decay_ms = 200;
+  const DWORD now = GetTickCount(), elapsed = now - m_wheel_lasttime;
+  m_wheel_lasttime = now;
+
+  const double decay = elapsed < (DWORD)decay_ms ? (decay_ms - (int)elapsed) / (double)decay_ms : 0.0;
+  m_wheel_amt[0] *= decay;
+  m_wheel_amt[1] *= decay;
+  if (decay <= 0.0) m_wheel_xremain = 0;
+
+  m_wheel_amt[axis] += abs(amt);
+  return axis ? m_wheel_amt[1] > m_wheel_amt[0] : m_wheel_amt[0] >= m_wheel_amt[1];
+}
+
+void WDL_CursesEditor::scrollHorizontally(int amt)
+{
+  int maxlen = 0;
+  for (int i = 0; i < m_text.GetSize(); i ++)
+  {
+    const WDL_FastString *s = m_text.Get(i);
+    if (s && s->GetLength() > maxlen) // byte length is never less than the character length
+    {
+      const int l = WDL_utf8_get_charlen(s->Get());
+      if (l > maxlen) maxlen = l;
+    }
+  }
+
+  // same margin as setCursor() uses for a cursor at the end of the longest line
+  int maxscroll = wdl_max(maxlen - (COLS-3) + 1, 0);
+  if (maxscroll < m_offs_x) maxscroll = m_offs_x; // already further right, don't jump back
+
+  const int offs = wdl_clamp(m_offs_x + amt, 0, maxscroll);
+  if (offs == m_offs_x) return;
+
+  m_offs_x = offs;
+  draw();
+  draw_status_state(); // moves the terminal cursor, without scrolling back to it
+}
+
 LRESULT WDL_CursesEditor::onMouseMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
   static int s_mousedown[2];
@@ -215,7 +268,7 @@ LRESULT WDL_CursesEditor::onMouseMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LP
               draw();
               draw_status_state();
               
-              const int col=m_curs_x-m_offs_x;
+              const int col=getCursorColumn();
               int line=m_curs_y+paney[m_curpane]-m_paneoffs_y[m_curpane];
               if (line >= paney[m_curpane] && line < paney[m_curpane]+paneh[m_curpane]) move(line, col);
             }
@@ -281,8 +334,7 @@ LRESULT WDL_CursesEditor::onMouseMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LP
           }
           draw();
 
-          int y=m_curs_y+paney[m_curpane]-m_paneoffs_y[m_curpane];
-          if (y >= paney[m_curpane] && y < paney[m_curpane]+paneh[m_curpane]) setCursor();
+          draw_status_state(); // not setCursor(), which would scroll back to the start of the selection
         }
       }
       break;
@@ -409,9 +461,6 @@ LRESULT WDL_CursesEditor::onMouseMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LP
         {
           draw();
           draw_status_state();
-
-          int y=m_curs_y+paney[m_curpane]-m_paneoffs_y[m_curpane];
-          if (y >= paney[m_curpane] && y < paney[m_curpane]+paneh[m_curpane]) setCursor();
         }
         return 0;
       }
@@ -487,7 +536,28 @@ LRESULT WDL_CursesEditor::onMouseMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LP
       m_scrollcap_yoffs=0;
     return 0;
 
+    case WM_MOUSEHWHEEL:
+      {
+        int amt = (short)HIWORD(wParam);
+#ifndef _WIN32
+        amt = -amt; // SWELL: positive is left
+#endif
+        if (GetAsyncKeyState(VK_CONTROL)&0x8000) break; // changing font size
+        if (!updateWheelAxis(1,amt))
+        {
+          m_wheel_xremain = 0;
+          break;
+        }
+
+        m_wheel_xremain += amt;
+        const int cols = m_wheel_xremain/20;
+        m_wheel_xremain -= cols*20;
+        if (cols) scrollHorizontally(cols);
+      }
+    break;
+
     case WM_MOUSEWHEEL:
+      if (!updateWheelAxis(0,(short)HIWORD(wParam))) break;
       if (CURSES_INSTANCE->m_font_h)
       {
         POINT p;
@@ -502,17 +572,19 @@ LRESULT WDL_CursesEditor::onMouseMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LP
         else if (p.y >= paney[1] && p.y < paney[1]+paneh[1]) pane=1;
         if (pane < 0) pane=m_curpane;
 
-        m_paneoffs_y[pane] -= ((short)HIWORD(wParam))/20;
+        m_wheel_yremain += (short)HIWORD(wParam);
+        const int rows = m_wheel_yremain/20;
+        m_wheel_yremain -= rows*20;
+        if (!rows) break;
+
+        m_paneoffs_y[pane] -= rows;
 
         int maxscroll=m_text.GetSize()-paneh[pane]+4;
         if (m_paneoffs_y[pane] > maxscroll) m_paneoffs_y[pane]=maxscroll;
         if (m_paneoffs_y[pane] < 0) m_paneoffs_y[pane]=0;
 
         draw();
-
-        int y=m_curs_y+paney[m_curpane]-m_paneoffs_y[m_curpane];
-        if (y >= paney[m_curpane] && y < paney[m_curpane]+paneh[m_curpane]) setCursor();
-        else draw_status_state();
+        draw_status_state();
       }
     break;
   }
@@ -736,7 +808,7 @@ void WDL_CursesEditor::draw_status_state()
   attrset(0);
   bkgdset(0);  
 
-  const int col=m_curs_x-m_offs_x;
+  const int col=getCursorColumn();
   line=m_curs_y+paney[m_curpane]-m_paneoffs_y[m_curpane];
   if (line >= paney[m_curpane] && line < paney[m_curpane]+paneh[m_curpane]) move(line, col);
 }
@@ -761,15 +833,17 @@ void WDL_CursesEditor::setCursor(int isVscroll, double ycenter)
   }
 
   int redraw=0;
+  const int mw = COLS-3;
 
   if (m_curs_x < m_offs_x) 
   { 
     redraw=1; 
-    m_offs_x=m_curs_x; 
+    // when returning from further away, also show what's before the cursor
+    if (m_curs_x < m_offs_x-1) m_offs_x=wdl_max(m_curs_x-wdl_max(mw,0)/2,0);
+    else m_offs_x=m_curs_x;
   }
   else 
   {
-    const int mw = COLS-3;
     if (m_curs_x >= m_offs_x + mw)
     { 
       m_offs_x=m_curs_x-mw+1; 
@@ -813,7 +887,7 @@ void WDL_CursesEditor::setCursor(int isVscroll, double ycenter)
   draw_status_state();
 
   y += paney[m_curpane];
-  move(y, m_curs_x-m_offs_x);
+  move(y, getCursorColumn());
 }
 
 void WDL_CursesEditor::setCursorIfVisible()
@@ -823,7 +897,10 @@ void WDL_CursesEditor::setCursorIfVisible()
   GetPaneDims(paney, paneh);
   int y=m_curs_y-m_paneoffs_y[m_curpane];
   if (y >= 0 && y < paneh[m_curpane])
-    setCursor();
+  {
+    if (m_curs_x >= m_offs_x && m_curs_x < m_offs_x + COLS-3) setCursor();
+    else draw_status_state(); // scrolled horizontally, stay there
+  }
 }
 
 void WDL_CursesEditor::draw_message(const char *str)
@@ -849,7 +926,7 @@ void WDL_CursesEditor::draw_message(const char *str)
   int paney[2], paneh[2];
   GetPaneDims(paney, paneh);
 
-  const int col=m_curs_x-m_offs_x;
+  const int col=getCursorColumn();
   int line=m_curs_y+paney[m_curpane]-m_paneoffs_y[m_curpane];
   if (line >= paney[m_curpane] && line < paney[m_curpane]+paneh[m_curpane]) move(line, col);
 }

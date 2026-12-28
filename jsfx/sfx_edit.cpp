@@ -750,6 +750,7 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
           s.Append(m_fn.Get());
 
           m_editor_curses.fontsize_ptr = g_config_fontsize_ptr;
+          m_editor_curses.want_left_margin = true;
 
           SX_Editor *ed = new SX_Editor(this,&m_editor_curses);
 

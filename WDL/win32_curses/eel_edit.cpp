@@ -1620,6 +1620,9 @@ void EEL_Editor::draw_bottom_line()
 #ifndef WM_MOUSEWHEEL
 #define WM_MOUSEWHEEL 0x20A
 #endif
+#ifndef WM_MOUSEHWHEEL
+#define WM_MOUSEHWHEEL 0x20E
+#endif
 
 static const char *suggestion_help_text = "(up/down to select, tab to insert)";
 static const char *suggestion_help_text2 = "(tab or return to insert)";
@@ -1676,6 +1679,8 @@ static LRESULT WINAPI suggestionProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM
       }
     }
     return 1;
+    case WM_MOUSEHWHEEL:
+    return 1; // don't scroll the editor behind the list
     case WM_LBUTTONDOWN:
     case WM_MOUSEMOVE:
       editor = (EEL_Editor *)GetWindowLongPtr(hwnd,GWLP_USERDATA);
@@ -2112,7 +2117,7 @@ run_suggest:
               if (m_suggestion_hwnd)
               {
                 const int fontw = ctx->m_font_w, fonth = ctx->m_font_h;
-                int xpos = (WDL_utf8_bytepos_to_charpos(l->Get(),m_suggestion_tokpos) - m_offs_x) * fontw;
+                int xpos = (WDL_utf8_bytepos_to_charpos(l->Get(),m_suggestion_tokpos) - m_offs_x) * fontw + curses_get_left_margin(ctx);
                 RECT par_cr;
                 GetClientRect(ctx->m_hwnd,&par_cr);
 
@@ -2419,6 +2424,14 @@ LRESULT EEL_Editor::onMouseMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
     case WM_RBUTTONDOWN:
       if (m_suggestion_hwnd) DestroyWindow(m_suggestion_hwnd);
     break;
+    case WM_MOUSEHWHEEL:
+      {
+        const int old_offs_x = m_offs_x;
+        const LRESULT ret = WDL_CursesEditor::onMouseMessage(hwnd,uMsg,wParam,lParam);
+        // the list is positioned at the token being typed
+        if (m_offs_x != old_offs_x && m_suggestion_hwnd) DestroyWindow(m_suggestion_hwnd);
+        return ret;
+      }
 
   }
   return WDL_CursesEditor::onMouseMessage(hwnd,uMsg,wParam,lParam);
