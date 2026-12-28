@@ -1722,7 +1722,7 @@ SX_Instance::SX_Instance() : m_note_names(wdl_freefunc)
   memset(m_peakposdbl,0,sizeof(m_peakposdbl));
   m_preset_reent=0;
 
-  m_last_error[0]=0;
+  clearLastMessages();
 
   midi_ctxdata=0;
   midi_sendrecv=0;
@@ -1853,8 +1853,6 @@ SX_Instance *sx_createInstance(const char *dir_root, const char *effect_name, bo
   sx->m_datadir.Append("/Data");
   sx->m_effectdir.Append("/Effects");
 #endif
-
-  sx->m_last_error[0]=0;
 
 #ifndef _WIN32
   {

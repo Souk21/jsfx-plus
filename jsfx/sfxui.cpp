@@ -662,7 +662,7 @@ void SX_Instance::DoInitDialog(HWND hwndDlg)
   m_wnd_bottomofcontrols=r.bottom;
   if (gfx_hasCode())
   {
-    if (!m_uses_triggers && !cnt && !m_last_error[0]) // gfx, no triggers, no sliders = full gfx!
+    if (!m_uses_triggers && !cnt && !getLastMessage()[0]) // gfx, no triggers, no sliders = full gfx!
     {
       HWND ref = GetDlgItem(hwndDlg,  IDC_IO);
       if (ref)
@@ -933,7 +933,7 @@ void SX_Instance::DoUpdate(HWND hwndDlg)
   m_wnd_bottomofcontrols += SPACING_AT_BOTTOM_OF_CONTROLS + (last_spacing-SLIDER_SPACING);
 
   bool moveEdit = false;
-  if (gfx_hasCode() && !m_uses_triggers && !cnt && !m_last_error[0]) // gfx, no triggers, no sliders = full gfx!
+  if (gfx_hasCode() && !m_uses_triggers && !cnt && !getLastMessage()[0]) // gfx, no triggers, no sliders = full gfx!
   {
     HWND ref = GetDlgItem(hwndDlg,  IDC_IO);
     if (ref)
@@ -982,7 +982,7 @@ void SX_Instance::DoUpdate(HWND hwndDlg)
 #ifndef _WIN32
   SWELL_MakeSetCurParms(0.0,0.0,0,0,NULL,true,false);
 #endif
-  if (m_last_error[0]) SetDlgItemText(hwndDlg,IDC_EFFECTNAME,m_last_error);
+  if (getLastMessage()[0]) SetDlgItemText(hwndDlg,IDC_EFFECTNAME,getLastMessage());
 
   m_last_ionch=0;
   if (m_hostnch != m_last_ionch)
@@ -1005,13 +1005,12 @@ void SX_Instance::DoRecompile(HWND hwndDlg, int resetFlags, WDL_FastString *stro
     WDL_FastString foo;
     m_mutex.Enter();
 
-    m_last_error[0]=0;
+    const bool changed = LoadEffect(m_fn.Get(),resetFlags, &hwnd_destroy_list);
 
-    LoadEffect(m_fn.Get(),resetFlags, &hwnd_destroy_list);
+    foo.Set(getLastMessage());
+    const bool has_error = m_last_error[0] != 0;
 
-    foo.Set(m_last_error);
-
-    DoImageLoads(resetFlags & LOADEFFECT_RESETFLAG_VARS);
+    if (changed) DoImageLoads(resetFlags & LOADEFFECT_RESETFLAG_VARS);
 
     m_mutex.Leave();
 
@@ -1023,8 +1022,7 @@ void SX_Instance::DoRecompile(HWND hwndDlg, int resetFlags, WDL_FastString *stro
       if (strout) strout->Set(foo.Get());
       else MessageBox(hwndDlg,foo.Get(),"Error Recompiling",MB_OK);
     }
-    else
-      if (m_hwnd) DoUpdate(m_hwnd);
+    if (!has_error && m_hwnd) DoUpdate(m_hwnd);
 
     if (m_hwnd)
     {

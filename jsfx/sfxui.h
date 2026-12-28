@@ -101,6 +101,19 @@ class effectConfigItem // compile-time config for JSFX, e.g. config: lines in th
       symbol.Set(tok,toklen);
     }
     ~effectConfigItem() { values.Empty(true); }
+
+    effectConfigItem *clone() const
+    {
+      effectConfigItem *c = new effectConfigItem(symbol.Get(),symbol.GetLength());
+      c->desc.Set(desc.Get());
+      c->cur_val = cur_val;
+      c->def_val = def_val;
+      c->prev_val = prev_val;
+      c->preserve_config = preserve_config;
+      for (int x = 0; x < values.GetSize(); x ++) c->values.Add(new rec(*values.Get(x)));
+      return c;
+    }
+
     WDL_FastString symbol;
     WDL_FastString desc;
     double cur_val, def_val, prev_val;
@@ -266,9 +279,16 @@ class SX_Instance
     int m_last_dpi;
 
     // if re-compiling hwnd_for_destroy must be set, and those HWNDs should be destroyed
+    // returns false if the effect was left unchanged: file not found, or if re-compiling, preprocessor or config: error
     bool LoadEffect(const char *fn, int resetFlags, WDL_PtrList<void> *hwnd_for_destroy); // resetFlags = LOADEFFECT_RESETFLAG_VARS etc
 
-    char m_last_error[256];
+    // from the last LoadEffect(), only the first of each is kept
+    char m_last_error[1024], m_last_warning[1024];
+    WDL_FastString m_last_error_file; // full path of the file m_last_error (and its line number) refers to, empty if unknown
+    void clearLastMessages();
+    void setLastError(const char *file, const char *fmt, ...); // file can be NULL
+    void setLastWarning(const char *fmt, ...);
+    const char *getLastMessage() const { return m_last_error[0] ? m_last_error : m_last_warning; } // empty if neither
 
     void *midi_ctxdata;
     EEL_F (*midi_sendrecv)(void *ctx, int action, EEL_F *ts, EEL_F *msg1, EEL_F *msg23, EEL_F *midi_bus);

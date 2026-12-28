@@ -119,6 +119,36 @@ static int recurseFindEffect(const char *root, const char *subdir, const char *f
   return 0;
 }
 
+// looks for an import in the directory of the file importing it.
+FILE *openImportFromSamePath(const char *name, const char *importing_fn, WDL_FastString *fnout)
+{
+  FILE *fp=NULL;
+  const char *ptr = name;
+  while (!fp && *ptr)
+  {
+    if (importing_fn && importing_fn[0])
+    {
+      fnout->Set(importing_fn);
+      const char *sp=fnout->Get()+fnout->GetLength();
+      while (sp>=fnout->Get() && *sp != '\\' && *sp != '/') sp--;
+      fnout->SetLen(sp + 1 - fnout->Get());
+      if (fnout->GetLength())
+      {
+        fnout->Append(ptr);
+        fp=fopenUTF8(fnout->Get(),"rb");
+      }
+    }
+
+    // scan past any / or \\, and try again
+    if (!fp)
+    {
+      while (*ptr && *ptr != '\\' && *ptr != '/') ptr++;
+      if (*ptr) ptr++;
+    }
+  }
+  return fp;
+}
+
 struct effectLoadState
 {
   effectLoadState()
@@ -147,7 +177,8 @@ struct effectLoadState
     lSliders.Empty(true);
   }
 
-  WDL_FastString impfnname;
+  WDL_FastString impfnname; // as written in the import line, empty if main file
+  WDL_FastString fullfn;
   int sample_line_offs, init_line_offs, slider_line_offs, block_line_offs;
   int serialize_line_offs, gfx_line_offs;
   WDL_FastString desc;
@@ -167,7 +198,9 @@ struct effectLoadState
   WDL_PtrList<sliderLoader> lSliders; // non-present sliders will be NULL
   WDL_TypedBuf<int> pproc_line_inf;
 
-  void load(FILE *fp, char *errbuf, int errbuf_sz, WDL_PtrList<char> *includestack,
+  // fullfn (and impfnname) must be set. returns false if a preprocessor or config: error prevented the file from being parsed.
+  // errors and warnings are added to inst, which is otherwise not modified
+  bool load(FILE *fp, SX_Instance *inst, WDL_PtrList<char> *includestack,
             WDL_PtrList<effectLoadState> *importStates, const char *config_effectdir, EEL2_PreProcessor &pre_proc,
             WDL_PtrList<effectConfigItem> *config_items
             );
@@ -187,7 +220,7 @@ int get_slider_from_name(const char *str, char endc, int *outlen)
   return rv;
 }
 
-void effectLoadState::load(FILE *effect_fp, char *errbuf, int errbuf_sz, WDL_PtrList<char> *includestack,
+bool effectLoadState::load(FILE *effect_fp, SX_Instance *inst, WDL_PtrList<char> *includestack,
                            WDL_PtrList<effectLoadState> *importStates, const char *config_effectdir,
                            EEL2_PreProcessor &pre_proc,  WDL_PtrList<effectConfigItem> *config_items)
 {
@@ -202,7 +235,7 @@ void effectLoadState::load(FILE *effect_fp, char *errbuf, int errbuf_sz, WDL_Ptr
     &gfxcode,
   };
 
-  if (!effect_fp) return;
+  if (!effect_fp) return false;
   WDL_FastString file_str;
   while (file_str.GetLength() < (128<<20)) // 128MB should be enough for anybody
   {
@@ -248,8 +281,8 @@ void effectLoadState::load(FILE *effect_fp, char *errbuf, int errbuf_sz, WDL_Ptr
               {
                 if (r->prev_val != 0.0)
                 {
-                  snprintf(errbuf,errbuf_sz,"%d: config: duplicate symbol '%s'",linepos+1,r->symbol.Get());
-                  return;
+                  inst->setLastError(fullfn.Get(),"%d: config: duplicate symbol '%s'",linepos+1,r->symbol.Get());
+                  return false;
                 }
 
                 rec = r;
@@ -318,8 +351,8 @@ void effectLoadState::load(FILE *effect_fp, char *errbuf, int errbuf_sz, WDL_Ptr
         if (!rec || rec->values.GetSize()<2)
         {
           if (rec && config_items->Find(rec)<0) delete rec;
-          snprintf(errbuf,errbuf_sz,"%d:usage: config: symbol_name description default_value val1[=\"desc\"] val2[=\"desc\"] [...]",linepos+1);
-          return;
+          inst->setLastError(fullfn.Get(),"%d:usage: config: symbol_name description default_value val1[=\"desc\"] val2[=\"desc\"] [...]",linepos+1);
+          return false;
         }
         if (rec && config_items->Find(rec)<0) config_items->Add(rec);
       }
@@ -344,8 +377,9 @@ void effectLoadState::load(FILE *effect_fp, char *errbuf, int errbuf_sz, WDL_Ptr
       free(tmp);
       if (err)
       {
-        lstrcpyn_safe(errbuf,err,errbuf_sz);
-        return;
+        if (impfnname.GetLength()) inst->setLastError(fullfn.Get(),"import %s:%s",impfnname.Get(),err);
+        else inst->setLastError(fullfn.Get(),"%s",err);
+        return false;
       }
     }
   }
@@ -391,7 +425,7 @@ void effectLoadState::load(FILE *effect_fp, char *errbuf, int errbuf_sz, WDL_Ptr
             slid->is_dir=1;
           }
         }
-        if (!slid->is_dir && !errbuf[0]) snprintf(errbuf,errbuf_sz,"warning: got 'sliderX:' with a path and incomplete parameters");
+        if (!slid->is_dir) inst->setLastWarning("warning: got 'sliderX:' with a path and incomplete parameters");
       }
       else
       {
@@ -514,44 +548,19 @@ void effectLoadState::load(FILE *effect_fp, char *errbuf, int errbuf_sz, WDL_Ptr
 
       if (!*p)
       {
-        snprintf(errbuf,errbuf_sz,"import: must specify filename");
+        inst->setLastError(fullfn.Get(),"import: must specify filename");
       }
       else
       {
         WDL_FastString s;
-        FILE *fp=NULL;
-        {
-          char *ptr = p;
-          while (!fp && *ptr)
-          {
-            // first try same path as loading effect
-            if (includestack->GetSize() && includestack->Get(includestack->GetSize()-1)[0])
-            {
-              s.Set(includestack->Get(includestack->GetSize()-1));
-              const char *sp=s.Get()+s.GetLength();
-              while (sp>=s.Get() && *sp != '\\' && *sp != '/') sp--;
-              s.SetLen(sp + 1 - s.Get());
-              if (s.GetLength())
-              {
-                s.Append(ptr);
-                fp=fopenUTF8(s.Get(),"rb");
-              }
-            }
-
-            // scan past any / or \\, and try again
-            if (!fp)
-            {
-              while (*ptr && *ptr != '\\' && *ptr != '/') ptr++;
-              if (*ptr) ptr++;
-            }
-          }
-        }
+        // first try same path as loading effect
+        FILE *fp = openImportFromSamePath(p,includestack->Get(includestack->GetSize()-1),&s);
         // otherwise scan logic
         if (!fp) fp = scanForEffect(p,&s,config_effectdir);
 
         if (!fp)
         {
-          snprintf(errbuf,errbuf_sz,"import: can't find file '%s'",p);
+          inst->setLastError(fullfn.Get(),"import: can't find file '%s'",p);
         }
         else
         {
@@ -563,10 +572,11 @@ void effectLoadState::load(FILE *effect_fp, char *errbuf, int errbuf_sz, WDL_Ptr
 
             effectLoadState *n=new effectLoadState;
             n->impfnname.Set(p);
+            n->fullfn.Set(s.Get());
 
             WDL_TypedBuf<int> bk = pre_proc.m_line_tab; // save copies of our line table
             pre_proc.m_line_tab.Resize(0);
-            n->load(fp,errbuf,errbuf_sz,includestack,importStates,config_effectdir,pre_proc, NULL);
+            n->load(fp,inst,includestack,importStates,config_effectdir,pre_proc, NULL);
             n->pproc_line_inf = pre_proc.m_line_tab; // save the line table
 
             pre_proc.m_line_tab = bk;
@@ -578,7 +588,8 @@ void effectLoadState::load(FILE *effect_fp, char *errbuf, int errbuf_sz, WDL_Ptr
                 n->serialize_line_offs < 0 &&
                 n->slider_line_offs < 0)
             {
-              snprintf(errbuf,errbuf_sz,"import: '%s' has no @init or other code",p);
+              // ignored if n->load() had an error
+              inst->setLastError(fullfn.Get(),"import: '%s' has no @init or other code",p);
               delete n;
             }
             else
@@ -677,17 +688,17 @@ reprocess:
       char *p=buf+9;
       if (*p < '0' || *p > '9')
       {
-        if (!errbuf[0]) snprintf(errbuf,errbuf_sz,"warning: malformed filename: line");
+        inst->setLastWarning("warning: malformed filename: line");
       }
       else
       {
         int a=atoi(p);
         if (a != localfilenames.GetSize())
-          if (!errbuf[0]) snprintf(errbuf,errbuf_sz,"warning: filename: parameter %d out of sequence",a);
+          inst->setLastWarning("warning: filename: parameter %d out of sequence",a);
         while (*p && *p != ',') p++;
         if (!*p)
         {
-          if (!errbuf[0]) snprintf(errbuf,errbuf_sz,"warning: filename: requires ,filename");
+          inst->setLastWarning("warning: filename: requires ,filename");
         }
         else
         {
@@ -718,7 +729,7 @@ reprocess:
         else if (!strncmp(buf+1,"template ",9)) linemode = -1; // legacy removeme someday
         else
         {
-          if (!errbuf[0]) snprintf(errbuf,errbuf_sz,"Unknown directive '%s'",buf);
+          inst->setLastError(fullfn.Get(),"Unknown directive '%s'",buf);
           linemode=-1;
           // error
         }
@@ -767,7 +778,9 @@ reprocess:
       }
     }
   }
+  return true;
 }
+
 FILE *scanForEffect(const char *fn, WDL_FastString *actualfn, const char *config_effectdir)
 {
 
@@ -826,20 +839,53 @@ static double getVersionForScript()
   return d;
 }
 
+void SX_Instance::clearLastMessages()
+{
+  m_last_error[0] = m_last_warning[0] = 0;
+  m_last_error_file.Set("");
+}
+
+void SX_Instance::setLastError(const char *file, const char *fmt, ...)
+{
+  if (m_last_error[0]) return;
+  va_list va;
+  va_start(va,fmt);
+  vsnprintf(m_last_error,sizeof(m_last_error),fmt,va);
+  va_end(va);
+  m_last_error[sizeof(m_last_error)-1] = 0;
+  m_last_error_file.Set(file ? file : "");
+}
+
+void SX_Instance::setLastWarning(const char *fmt, ...)
+{
+  if (m_last_warning[0]) return;
+  va_list va;
+  va_start(va,fmt);
+  vsnprintf(m_last_warning,sizeof(m_last_warning),fmt,va);
+  va_end(va);
+  m_last_warning[sizeof(m_last_warning)-1] = 0;
+}
+
+// section is what precedes the line number in the message, src is the file that the code came from
+static void setCompileError(SX_Instance *inst, EEL2_PreProcessor *pre_proc, const char *section, const effectLoadState *src, const char *err)
+{
+  if (!err) return;
+  pre_proc->m_line_tab = src->pproc_line_inf;
+  inst->setLastError(src->fullfn.Get(),"%s:%s",section,pre_proc->translate_error_line(err));
+}
+
 bool SX_Instance::LoadEffect(const char *fn, int resetFlags, WDL_PtrList<void> *hwnd_for_destroy)
 {
   if (!fn[0]) return false;
 
   WDL_FastString actualfn;
+  clearLastMessages();
   FILE *fp = scanForEffect(fn,&actualfn,m_effectdir.Get());
   if (!fp)
   {
-    snprintf(m_last_error,sizeof(m_last_error),"File not found loading effect '%s'",fn);
+    setLastError(NULL,"File not found loading effect '%s'",fn);
     return false;
   }
-  remove_idle();
-
-  m_last_error[0]=0;
 
   int x;
   effectLoadState ls;
@@ -855,14 +901,32 @@ bool SX_Instance::LoadEffect(const char *fn, int resetFlags, WDL_PtrList<void> *
   pre_proc.define("jsfx_has_set_midi_note_name",1.0);
   pre_proc.define("max_sliders",NUM_SLIDERS);
 
-  if (resetFlags & LOADEFFECT_RESETFLAG_CONFIGITEMS) m_config_items.Empty(true);
+  // load() modifies these, so use a copy in case it fails
+  WDL_PtrList_DeleteOnDestroy<effectConfigItem> config_items;
+  if (!(resetFlags & LOADEFFECT_RESETFLAG_CONFIGITEMS))
+    for (x = 0; x < m_config_items.GetSize(); x ++) config_items.Add(m_config_items.Get(x)->clone());
 
   st.Add(strdup(actualfn.Get()));
 
-  ls.load(fp,m_last_error,sizeof(m_last_error),&st,&impstates,m_effectdir.Get(),pre_proc, &m_config_items);
+  ls.fullfn.Set(actualfn.Get());
+  const bool parsed = ls.load(fp,this,&st,&impstates,m_effectdir.Get(),pre_proc, &config_items);
+  ls.pproc_line_inf = pre_proc.m_line_tab;
   st.Empty(true,free);
 
   if (fp) fclose(fp);
+
+  if (!parsed && hwnd_for_destroy)
+  {
+    // re-compiling: keep the old version running. using the (empty) new one would remove all sliders and lose their values
+    impstates.Empty(true);
+    return false;
+  }
+
+  // the new code will be used from here on
+  remove_idle();
+  m_config_items.Empty(true);
+  for (x = 0; x < config_items.GetSize(); x ++) m_config_items.Add(config_items.Get(x));
+  config_items.Empty(); // m_config_items takes ownership
 
   if (ls.has_no_inputs) ls.in_pins.Empty(true,free);
   if (ls.has_no_outputs) ls.out_pins.Empty(true,free);
@@ -907,6 +971,9 @@ bool SX_Instance::LoadEffect(const char *fn, int resetFlags, WDL_PtrList<void> *
 
   WDL_UINT64 hashInit = 12345678;
 
+  // files that the sections came from
+  const effectLoadState *slider_src = &ls, *block_src = &ls, *serialize_src = &ls, *gfx_src = &ls, *sample_src = &ls;
+
   clear_code(resetFlags & LOADEFFECT_RESETFLAG_VARS);
   for (x=0;x<impstates.GetSize();x++)
   {
@@ -916,18 +983,9 @@ bool SX_Instance::LoadEffect(const char *fn, int resetFlags, WDL_PtrList<void> *
       if (imps->initcode.Get()[0])
       {
         const char *err=add_imported_code(imps->initcode.Get(),imps->init_line_offs,&hashInit);
-        if (err)
-        {
-          if (!m_last_error[0])
-          {
-            if (imps->pproc_line_inf.GetSize())
-            {
-              pre_proc.m_line_tab = imps->pproc_line_inf;
-              err = pre_proc.translate_error_line(err);
-            }
-            snprintf(m_last_error,sizeof(m_last_error),"import %s:%s",imps->impfnname.Get(),err);
-          }
-        }
+        WDL_FastString section("import ");
+        section.Append(imps->impfnname.Get());
+        setCompileError(this,&pre_proc,section.Get(),imps,err);
       }
 
       // other sections, use as defaults if the script itself doesn't implement
@@ -935,60 +993,41 @@ bool SX_Instance::LoadEffect(const char *fn, int resetFlags, WDL_PtrList<void> *
       {
         ls.slider_line_offs = imps->slider_line_offs;
         ls.slidercode = imps->slidercode;
+        slider_src = imps;
       }
       if (ls.block_line_offs<0 && !ls.onblockcode.Get()[0] && imps->onblockcode.Get()[0])
       {
         ls.block_line_offs = imps->block_line_offs;
         ls.onblockcode = imps->onblockcode;
+        block_src = imps;
       }
       if (ls.serialize_line_offs<0 && !ls.serializecode.Get()[0] && imps->serializecode.Get()[0])
       {
         ls.serialize_line_offs = imps->serialize_line_offs;
         ls.serializecode = imps->serializecode;
+        serialize_src = imps;
       }
       if (ls.gfx_line_offs<0 && !ls.gfxcode.Get()[0] && imps->gfxcode.Get()[0])
       {
         ls.gfx_line_offs = imps->gfx_line_offs;
         ls.gfxcode = imps->gfxcode;
+        gfx_src = imps;
       }
       if (ls.sample_line_offs<0 && !ls.samplecode.Get()[0] && imps->samplecode.Get()[0])
       {
         ls.sample_line_offs = imps->sample_line_offs;
         ls.samplecode = imps->samplecode;
+        sample_src = imps;
       }
     }
   }
 
-  const char *err=set_init_code(ls.initcode.Get(),ls.init_line_offs,hashInit);
-  if (err)
-  {
-    if (!m_last_error[0]) snprintf(m_last_error,sizeof(m_last_error),"@init:%s",pre_proc.translate_error_line(err));
-  }
-  err=set_slider_code(ls.slidercode.Get(),ls.slider_line_offs);
-  if (err)
-  {
-    if (!m_last_error[0]) snprintf(m_last_error,sizeof(m_last_error),"@slider:%s",pre_proc.translate_error_line(err));
-  }
-  err=set_onblock_code(ls.onblockcode.Get(),ls.block_line_offs);
-  if (err)
-  {
-    if (!m_last_error[0]) snprintf(m_last_error,sizeof(m_last_error),"@block:%s",pre_proc.translate_error_line(err));
-  }
-  err=set_sample_code(ls.samplecode.Get(),ls.sample_line_offs);
-  if (err)
-  {
-    if (!m_last_error[0]) snprintf(m_last_error,sizeof(m_last_error),"@sample:%s",pre_proc.translate_error_line(err));
-  }
-  err=set_serialize_code(ls.serializecode.Get(),ls.serialize_line_offs);
-  if (err)
-  {
-    if (!m_last_error[0]) snprintf(m_last_error,sizeof(m_last_error),"@serialize:%s",pre_proc.translate_error_line(err));
-  }
-  err=set_gfx_code(ls.gfxcode.Get(),ls.gfx_line_offs);
-  if (err)
-  {
-    if (!m_last_error[0]) snprintf(m_last_error,sizeof(m_last_error),"@gfx:%s",pre_proc.translate_error_line(err));
-  }
+  setCompileError(this,&pre_proc,"@init",&ls,set_init_code(ls.initcode.Get(),ls.init_line_offs,hashInit));
+  setCompileError(this,&pre_proc,"@slider",slider_src,set_slider_code(ls.slidercode.Get(),ls.slider_line_offs));
+  setCompileError(this,&pre_proc,"@block",block_src,set_onblock_code(ls.onblockcode.Get(),ls.block_line_offs));
+  setCompileError(this,&pre_proc,"@sample",sample_src,set_sample_code(ls.samplecode.Get(),ls.sample_line_offs));
+  setCompileError(this,&pre_proc,"@serialize",serialize_src,set_serialize_code(ls.serializecode.Get(),ls.serialize_line_offs));
+  setCompileError(this,&pre_proc,"@gfx",gfx_src,set_gfx_code(ls.gfxcode.Get(),ls.gfx_line_offs));
 
   if (!m_last_error[0])
   {
