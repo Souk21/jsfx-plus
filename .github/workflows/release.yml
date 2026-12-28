@@ -1,0 +1,136 @@
+name: release
+
+# Pushing a tag builds the extension for all platforms and publishes a release with the binaries.
+# Running it manually only builds: the binaries are attached to the workflow run.
+on:
+  push:
+    tags: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '10.13' # raised to 11.0 by clang for arm64
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install nasm
+      - name: Build universal library
+        working-directory: jsfx
+        run: |
+          mkdir ../dist
+          for arch in x86_64 arm64; do
+            make clean ARCH=$arch # also needed the first time, since objects may be committed
+            make -j4 ARCH=$arch CC="clang -arch $arch" CXX="clang++ -arch $arch"
+            mv jsfx.dylib "$RUNNER_TEMP/$arch.dylib"
+          done
+          out=../dist/reaper_jsfxplus-macos-universal.dylib
+          lipo -create "$RUNNER_TEMP/x86_64.dylib" "$RUNNER_TEMP/arm64.dylib" -output $out
+          codesign --force --sign - $out
+          for arch in x86_64 arm64; do
+            nm -arch $arch -gU $out > "$RUNNER_TEMP/symbols"
+            grep -qw _JesusonicAPI "$RUNNER_TEMP/symbols"
+            grep -qw _ReaperPluginEntry "$RUNNER_TEMP/symbols"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/*
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-latest
+    container: ubuntu:20.04 # old glibc, so that the libraries load on older distributions
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, prefix: x86_64-linux-gnu, packages: g++ nasm }
+          - { arch: i686, prefix: i686-linux-gnu, packages: g++-i686-linux-gnu }
+          # EEL2 relies on signed chars, and its 32-bit ARM code can't be compiled as Thumb
+          - { arch: aarch64, prefix: aarch64-linux-gnu, packages: g++-aarch64-linux-gnu, flags: -fsigned-char }
+          - { arch: armv7l, prefix: arm-linux-gnueabihf, packages: g++-arm-linux-gnueabihf, flags: -fsigned-char -marm }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install compiler
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends make perl binutils libc6-dev ${{ matrix.packages }}
+      - name: Build
+        working-directory: jsfx
+        run: |
+          make clean ARCH=${{ matrix.arch }} # objects may be committed
+          # -z defs: fail here rather than when REAPER loads the library if a symbol is missing
+          make -j4 ARCH=${{ matrix.arch }} \
+            CC="${{ matrix.prefix }}-gcc ${{ matrix.flags }}" \
+            CXX="${{ matrix.prefix }}-g++ ${{ matrix.flags }}" \
+            LFLAGS="-shared -Wl,--no-as-needed -ldl -lpthread -Wl,-z,defs"
+          mkdir ../dist
+          out=../dist/reaper_jsfxplus-linux-${{ matrix.arch }}.so
+          mv jsfx.so $out
+          readelf -W --dyn-syms $out > /tmp/symbols
+          grep -qw JesusonicAPI /tmp/symbols
+          grep -qw ReaperPluginEntry /tmp/symbols
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2022 # has the v143 toolset, and MFC's afxres.h for res.rc
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: x64, arch: x64 }
+          - { platform: Win32, arch: x86 }
+          - { platform: ARM64EC, arch: arm64ec }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        env:
+          _CL_: /MT # static runtime, so that users don't need the Visual C++ redistributable
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          & $msbuild jsfx\jsfx.vcxproj /m /nologo /v:minimal `
+            /p:Configuration=Release /p:Platform=${{ matrix.platform }} /p:PlatformToolset=v143 `
+            /p:TargetName=reaper_jsfxplus-windows-${{ matrix.arch }} "/p:OutDir=$env:GITHUB_WORKSPACE/dist/"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-${{ matrix.arch }}
+          path: dist/*.dll
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push'
+    needs: [macos, linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > notes.md <<NOTES
+          Download the file for your version of REAPER, put it in the \`UserPlugins\` folder of REAPER's resource path (Options > Show REAPER resource path), and restart REAPER. Remove any other \`reaper_jsfxplus\` file from that folder.
+
+          On macOS, the library isn't notarized. If macOS blocks it, run this in the \`UserPlugins\` folder: \`xattr -d com.apple.quarantine reaper_jsfxplus-macos-universal.dylib\`
+
+          NOTES
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
