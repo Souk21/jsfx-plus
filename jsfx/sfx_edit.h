@@ -12,6 +12,23 @@
 
 #include "sfx_symbols.h"
 
+// identifies a version of a file on disk
+struct SX_FileStamp
+{
+  SX_FileStamp() : m_size(-1), m_mtime(0), m_mtime_ns(0) { }
+
+  void get(const char *fn);
+  bool exists() const { return m_size >= 0; }
+  bool operator==(const SX_FileStamp &o) const
+  {
+    return m_size == o.m_size && m_mtime == o.m_mtime && m_mtime_ns == o.m_mtime_ns;
+  }
+
+  WDL_INT64 m_size; // -1 if the file doesn't exist
+  time_t m_mtime;
+  long m_mtime_ns; // 0 if not supported
+};
+
 class SX_Editor : public EEL_Editor
 {
   public:
@@ -20,8 +37,13 @@ class SX_Editor : public EEL_Editor
     {
     }
 
+    virtual int init(const char *fn, const char *init_if_empty=0);
+    virtual int reload_file(bool clearUndo=false);
     virtual int updateFile();  // overrides for recompile
     void recompile(int resetFlags=0); // resetFlags=LOADEFFECT_RESETFLAG_VARS etc, 0 preserves everything. uses the files on disk, displays the result in this editor
+
+    enum { EXTCHANGE_NONE=0, EXTCHANGE_PENDING, EXTCHANGE_READY };
+    int checkExternalChange(); // call periodically. PENDING if the file might still be being written
 
     virtual void draw(int lineidx=-1);
     virtual void draw_line_highlight(int y, const char *p, int *c_comment_state, int line_n);
@@ -67,6 +89,9 @@ class SX_Editor : public EEL_Editor
     SX_Instance *m_parent;
 
   private:
+    SX_FileStamp m_disk_stamp; // as of last load or save
+    SX_FileStamp m_disk_stamp_seen; // as of last checkExternalChange()
+
     SX_ImportedSymbols m_imported; // call update_imported() before using
     void update_imported();
 

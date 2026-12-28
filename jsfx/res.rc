@@ -67,6 +67,8 @@ BEGIN
     PUSHBUTTON      "Refresh now",IDC_BUTTON1,348,24,50,14
     CONTROL         "Auto-refresh",IDC_CHECK2,"Button",BS_AUTOCHECKBOX | 
                     WS_TABSTOP,402,26,54,10
+    CONTROL         "Live reload",IDC_AUTORELOAD,"Button",BS_AUTOCHECKBOX | 
+                    WS_TABSTOP,457,26,53,10
     CONTROL         "Variables",IDC_WATCH_MODE_VARS,"Button",
                     BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP,348,43,50,10
     CONTROL         "Memory",IDC_WATCH_MODE_MEM,"Button",

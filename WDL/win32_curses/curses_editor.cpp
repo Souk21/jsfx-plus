@@ -746,6 +746,7 @@ int WDL_CursesEditor::reload_file(bool clearundo)
     loadLines(fh);
     fclose(fh);
 
+    m_selecting=0;
     navLinesChanged();
 
     return 0;
@@ -849,6 +850,12 @@ void WDL_CursesEditor::loadLines(FILE *fh)
       ReplaceTabs(s,m_indent_size);
   }
   m_newline_mode=crcnt > m_text.GetSize()/2; // more than half of lines have crlf, then use crlf
+
+  // when reloading, the file might have become shorter
+  const int last_line = wdl_max(m_text.GetSize()-1,0);
+  if (m_curs_y > last_line) m_curs_y = last_line;
+  for (x=0;x<2;x++)
+    if (m_paneoffs_y[x] > last_line) m_paneoffs_y[x] = last_line;
 
   saveUndoState();
   m_clean_undopos=m_undoStack_pos;

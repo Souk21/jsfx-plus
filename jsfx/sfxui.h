@@ -262,6 +262,8 @@ class SX_Instance
     WDL_PtrList<SX_Editor> m_editor_list;
     int m_editor_cur;
     void switchToEditor(int which);
+    void autoReloadEditors(); // reloads unmodified editors whose files were changed by something else, and recompiles
+    bool reloadEditors(const WDL_PtrList<SX_Editor> *list); // returns true if any were reloaded
 
     struct watchNameValue
     {

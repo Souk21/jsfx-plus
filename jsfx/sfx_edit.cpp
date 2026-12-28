@@ -119,11 +119,66 @@ int SX_Editor::namedTokenHighlight(const char *tokStart, int len, int state)
 }
 
 
+void SX_FileStamp::get(const char *fn)
+{
+  *this = SX_FileStamp();
+
+  struct stat st;
+  if (statUTF8(fn,&st)) return;
+
+  m_size = st.st_size;
+#ifdef __APPLE__
+  m_mtime = st.st_mtimespec.tv_sec;
+  m_mtime_ns = st.st_mtimespec.tv_nsec;
+#else
+  m_mtime = st.st_mtime;
+  #ifdef __linux__
+  m_mtime_ns = st.st_mtim.tv_nsec;
+  #endif
+#endif
+}
+
+int SX_Editor::init(const char *fn, const char *init_if_empty)
+{
+  // get this before reading, so that a write during the read will be detected as a change
+  m_disk_stamp.get(fn);
+  const int rv = EEL_Editor::init(fn,init_if_empty);
+  if (!m_disk_stamp.exists()) m_disk_stamp.get(fn); // might have been created
+  return rv;
+}
+
+int SX_Editor::reload_file(bool clearUndo)
+{
+  SX_FileStamp stamp;
+  stamp.get(m_filename.Get()); // before reading, see init()
+
+  const int rv = EEL_Editor::reload_file(clearUndo);
+  if (rv) return rv;
+
+  m_disk_stamp = stamp;
+  if (m_suggestion_hwnd) DestroyWindow(m_suggestion_hwnd);
+  return 0;
+}
+
+int SX_Editor::checkExternalChange()
+{
+  SX_FileStamp stamp;
+  stamp.get(m_filename.Get());
+
+  const bool settled = stamp == m_disk_stamp_seen;
+  m_disk_stamp_seen = stamp;
+
+  // some editors save by replacing the file, so it can be briefly missing
+  if (!stamp.exists() || stamp == m_disk_stamp) return EXTCHANGE_NONE;
+  return settled ? EXTCHANGE_READY : EXTCHANGE_PENDING;
+}
+
 int SX_Editor::updateFile()  // overrides for recompile
 {
   int rv = EEL_Editor::updateFile();
   if (rv) return rv;
 
+  m_disk_stamp.get(m_filename.Get());
   recompile();
 
   if (plugin_register) plugin_register("jsfx_namecache_remove", (void*)m_filename.Get());
@@ -2513,7 +2568,7 @@ void SX_Instance::watchUpdateLayout()
   if (btn && refresh && autorefresh && mode)
   {
     static const flowItem controls[] = {
-      { IDC_BUTTON2, true }, { IDC_BUTTON3, true }, { IDC_BUTTON1, true }, { IDC_CHECK2, false }
+      { IDC_BUTTON2, true }, { IDC_BUTTON3, true }, { IDC_BUTTON1, true }, { IDC_CHECK2, false }, { IDC_AUTORELOAD, false }
     };
     static const flowItem modes[] = {
       { IDC_WATCH_MODE_VARS, false }, { IDC_WATCH_MODE_MEM, false }, { IDC_WATCH_MODE_PROF, false }
@@ -2572,6 +2627,50 @@ void SX_Instance::watchUpdateLayout()
   repl->orig.top = repl->orig.bottom - wdl_max(h - REPL_SPLITTER_SIZE, 0);
 }
 
+#define AUTORELOAD_INTERVAL 250
+
+void SX_Instance::autoReloadEditors()
+{
+  if (m_in_gfx) return; // DoRecompile() would fail, try again later
+
+  WDL_PtrList<SX_Editor> changed;
+  bool pending = false;
+  int x;
+  for (x = 0; x < m_editor_list.GetSize(); x ++)
+  {
+    SX_Editor *e = m_editor_list.Get(x);
+    const int s = e->checkExternalChange();
+    if (e->IsDirty()) continue; // the user will be prompted
+    if (s == SX_Editor::EXTCHANGE_PENDING) pending = true;
+    else if (s == SX_Editor::EXTCHANGE_READY) changed.Add(e);
+  }
+  if (pending) return; // if multiple files are being saved, recompile once
+
+  SX_Editor *cur = m_editor_list.Get(m_editor_cur);
+  if (reloadEditors(&changed) && cur) cur->recompile();
+}
+
+bool SX_Instance::reloadEditors(const WDL_PtrList<SX_Editor> *list)
+{
+  SX_Editor *cur = m_editor_list.Get(m_editor_cur);
+  bool rv = false;
+  for (int x = 0; x < list->GetSize(); x ++)
+  {
+    SX_Editor *e = list->Get(x);
+    if (e->reload_file(false)) continue; // can't be read, try again later
+
+    rv = true;
+    if (e == cur)
+    {
+      e->draw();
+      e->setCursorIfVisible();
+    }
+    if (plugin_register) plugin_register("jsfx_namecache_remove", (void*)e->GetFileName());
+  }
+
+  return rv;
+}
+
 WDL_DLGRET SX_Instance::_watchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
   if (uMsg == WM_INITDIALOG) SetWindowLongPtr(hwndDlg,GWLP_USERDATA,lParam);
@@ -2609,6 +2708,7 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
         m_watchresize.init_item(IDC_WATCH_MODE_MEM,1,0,1,0);
         m_watchresize.init_item(IDC_WATCH_MODE_PROF,1,0,1,0);
         m_watchresize.init_item(IDC_PROF_LIST,1,0,1,1);
+        m_watchresize.init_item(IDC_AUTORELOAD,1,0,1,0);
         m_watchresize.init_item(IDC_BUTTON2,1,0,1,0);
         m_watchresize.init_item(IDC_BUTTON3,1,0,1,0);
         m_watchresize.init_item(IDC_BUTTON1,1,0,1,0);
@@ -2621,6 +2721,7 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
         {
           const controlTooltip tips[] = {
             { IDC_CHECK2, __LOCALIZE("Update the variables, memory or profiler view twice per second","jsfx_ide") },
+            { IDC_AUTORELOAD, __LOCALIZE("When another program changes an open file, reload it and recompile (unless it has unsaved edits here)","jsfx_ide") },
             { IDC_BUTTON3, __LOCALIZE("Open in external editor","jsfx_ide") },
           };
           setTooltips(hwndDlg,tips,sizeof(tips)/sizeof(tips[0]));
@@ -2760,6 +2861,11 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
         }
         watchOnResize(); // the lists have their columns now, but the size might not have changed since
         SetTimer(hwndDlg,3,1000,NULL);
+        if (get_ini_file && GetPrivateProfileInt("jsfx","edit_autoreload",0,get_ini_file()) > 0)
+        {
+          CheckDlgButton(hwndDlg,IDC_AUTORELOAD,BST_CHECKED);
+          SetTimer(hwndDlg,5,AUTORELOAD_INTERVAL,NULL);
+        }
         if (h) PostMessage(h,WM_SIZE,0,0);
       }
     return 0;
@@ -2887,10 +2993,12 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
       }
       else if (wParam==3)
       {
-        WDL_CursesEditor *e=m_editor_list.Get(m_editor_cur);
+        SX_Editor *e=m_editor_list.Get(m_editor_cur);
+        const bool autoreload = IsDlgButtonChecked(hwndDlg,IDC_AUTORELOAD) != 0;
 
         HWND foc = GetFocus();
-        if (e && foc && (foc == hwndDlg || IsChild(hwndDlg,foc)))
+        if (e && (!autoreload || e->IsDirty()) && // otherwise handled by autoReloadEditors()
+            foc && (foc == hwndDlg || IsChild(hwndDlg,foc)))
         {
           time_t lastextmod=0;
           struct stat extstat;
@@ -2914,11 +3022,12 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
             WDL_FastString msg;
             msg.SetFormatted(512,__LOCALIZE_VERFMT("The effect %s has been modified externally.\r\nDo you want to reload it?","jsfx_ide"),
                              WDL_get_filepart(e->GetFileName()));
+            bool want_recompile = false;
             if (MessageBox(hwndDlg, msg.Get(), __LOCALIZE("Reload JS Effect?","jsfx_ide"), MB_YESNO) == IDYES)
             {
               if (!chk.isOK()) return 0;
-              e->reload_file(false); // keep edit cursor
-              // keep running old until save is hit
+              // keep edit cursor. unless live reload is enabled, keep running old until save is hit
+              want_recompile = !e->reload_file(false) && autoreload;
             }
             else
             {
@@ -2928,6 +3037,11 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
             }
             e->draw();
             e->setCursor();
+            if (want_recompile)
+            {
+              e->recompile();
+              if (plugin_register) plugin_register("jsfx_namecache_remove", (void*)e->GetFileName());
+            }
             SetTimer(hwndDlg,3,1000,NULL);
             SetTimer(hwndDlg,2,40,NULL);
           }
@@ -2937,6 +3051,10 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
       {
         KillTimer(hwndDlg,4);
         SendMessage(hwndDlg,WM_COMMAND,IDC_BUTTON1,(LPARAM)GetDlgItem(hwndDlg,IDC_WATCH_FILTER));
+      }
+      else if (wParam == 5)
+      {
+        autoReloadEditors();
       }
     return 0;
 
@@ -2966,6 +3084,14 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
           m_prof_on = false; // profViewRefresh() clears when starting
           profViewRefresh();
         return 0;
+        case IDC_AUTORELOAD:
+          {
+            const bool en = IsDlgButtonChecked(hwndDlg,IDC_AUTORELOAD) != 0;
+            if (en) SetTimer(hwndDlg,5,AUTORELOAD_INTERVAL,NULL);
+            else KillTimer(hwndDlg,5);
+            if (get_ini_file) WritePrivateProfileString("jsfx","edit_autoreload",en ? "1" : "0",get_ini_file());
+          }
+        break;
         case IDC_WATCH_MODE_VARS:
         case IDC_WATCH_MODE_MEM:
         case IDC_WATCH_MODE_PROF:
