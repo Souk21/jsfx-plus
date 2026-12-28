@@ -2261,24 +2261,104 @@ WDL_DLGRET SX_Instance::ReplDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPAR
   return 0;
 }
 
+#define NUM_PROF_COLS 7 // section, average, average %, peak, peak %, budget, runs
+static const int s_prof_col_widths[NUM_PROF_COLS] = { 60, 62, 52, 62, 56, 62, 60 }; // also the minimum when fitting
+
+static void formatDuration(char *buf, int bufsz, double sec)
+{
+  if (sec < 0.001) snprintf(buf,bufsz,"%.2f us",sec*1000000.0);
+  else if (sec < 1.0) snprintf(buf,bufsz,"%.2f ms",sec*1000.0);
+  else snprintf(buf,bufsz,"%.2f s",sec);
+}
+
+void SX_Instance::profViewRefresh()
+{
+  if (m_watch_mode != WATCH_MODE_PROF || is_in_gfx()) return; // see memViewRefresh()
+
+  static const char * const names[PROF_NUM_SECTIONS] = { "@init", "@slider", "@block", "@sample", "@gfx" };
+  profSection prof[PROF_NUM_SECTIONS];
+
+  m_mutex.Enter();
+  if (!m_prof_on)
+  {
+    memset(m_prof,0,sizeof(m_prof));
+    m_prof_on = true;
+  }
+  memcpy(prof,m_prof,sizeof(prof));
+  const double blocklen = m_prof_blocklen;
+  m_mutex.Leave();
+
+  const bool has_code[PROF_NUM_SECTIONS] = {
+    m_init_ch || m_common_ch.GetSize(), m_slider_ch != NULL, m_onblock_ch != NULL, m_sample_ch != NULL, m_gfx_ch != NULL
+  };
+
+  HWND list = GetDlgItem(m_hwndwatch,IDC_PROF_LIST);
+  int l = ListView_GetItemCount(list), row = 0;
+  for (int x = 0; x < PROF_NUM_SECTIONS; x ++)
+  {
+    if (!has_code[x]) continue;
+
+    const profSection *p = prof + x;
+    char cols[NUM_PROF_COLS][64];
+    int c;
+    lstrcpyn_safe(cols[0],names[x],sizeof(cols[0]));
+    for (c = 1; c < NUM_PROF_COLS; c ++) lstrcpyn_safe(cols[c],"-",sizeof(cols[c]));
+
+    if (p->cnt > 0)
+    {
+      formatDuration(cols[1],sizeof(cols[1]),p->total / (double)p->cnt);
+      formatDuration(cols[3],sizeof(cols[3]),p->peak);
+      snprintf(cols[6],sizeof(cols[6]),"%.0f",(double)p->cnt);
+    }
+    if (p->budget_total > 0.0)
+    {
+      snprintf(cols[2],sizeof(cols[2]),"%.2f%%",100.0 * p->budget_used / p->budget_total);
+      snprintf(cols[4],sizeof(cols[4]),"%.2f%%",100.0 * p->budget_peak);
+    }
+    const double budget = x == PROF_GFX ? GFX_TIMER_INTERVAL*0.001 : blocklen;
+    if (budget > 0.0) formatDuration(cols[5],sizeof(cols[5]),budget);
+
+    if (row >= l)
+    {
+      LVITEM item={0,};
+      item.mask = LVIF_TEXT;
+      item.iItem = row;
+      item.pszText = cols[0];
+      ListView_InsertItem(list,&item);
+      l++;
+    }
+    for (c = 0; c < NUM_PROF_COLS; c ++)
+    {
+      char old[64];
+      old[0] = 0;
+      ListView_GetItemText(list,row,c,old,sizeof(old));
+      if (strcmp(old,cols[c])) ListView_SetItemText(list,row,c,cols[c]);
+    }
+    row++;
+  }
+  while (l > row) ListView_DeleteItem(list,--l);
+}
+
 void SX_Instance::watchSetMode(int mode)
 {
-  if (mode != WATCH_MODE_MEM || !m_hwndmem) mode = WATCH_MODE_VARS;
+  if (mode != WATCH_MODE_PROF && (mode != WATCH_MODE_MEM || !m_hwndmem)) mode = WATCH_MODE_VARS;
   m_watch_mode = mode;
+  if (mode != WATCH_MODE_PROF) m_prof_on = false; // otherwise started by profViewRefresh()
 
   CheckDlgButton(m_hwndwatch,IDC_WATCH_MODE_VARS,mode == WATCH_MODE_VARS ? BST_CHECKED : BST_UNCHECKED);
   CheckDlgButton(m_hwndwatch,IDC_WATCH_MODE_MEM,mode == WATCH_MODE_MEM ? BST_CHECKED : BST_UNCHECKED);
+  CheckDlgButton(m_hwndwatch,IDC_WATCH_MODE_PROF,mode == WATCH_MODE_PROF ? BST_CHECKED : BST_UNCHECKED);
 
   // they overlap, so hide the previous one before showing the other
   HWND views[] = {
     GetDlgItem(m_hwndwatch,IDC_LIST1), GetDlgItem(m_hwndwatch,IDC_WATCH_FILTER),
     GetDlgItem(m_hwndwatch,IDC_WATCH_ADD),
-    m_hwndmem
+    m_hwndmem, GetDlgItem(m_hwndwatch,IDC_PROF_LIST), GetDlgItem(m_hwndwatch,IDC_PROF_CLEAR)
   };
   static const int modes[] = {
     WATCH_MODE_VARS, WATCH_MODE_VARS,
     WATCH_MODE_VARS,
-    WATCH_MODE_MEM
+    WATCH_MODE_MEM, WATCH_MODE_PROF, WATCH_MODE_PROF
   };
   size_t x;
   for (x = 0; x < sizeof(views)/sizeof(views[0]); x ++)
@@ -2413,6 +2493,7 @@ void SX_Instance::watchOnResize()
   m_watchresize.onResize(); // the memory view fits its own list
   static const int watch_min[NUM_WATCHLIST_COLS] = { 0, 40, 40, 0 };
   m_watch_colfit.fit(GetDlgItem(m_hwndwatch,IDC_LIST1),watch_min,NUM_WATCHLIST_COLS);
+  m_prof_colfit.fit(GetDlgItem(m_hwndwatch,IDC_PROF_LIST),s_prof_col_widths,NUM_PROF_COLS);
 }
 
 void SX_Instance::watchUpdateLayout()
@@ -2421,6 +2502,7 @@ void SX_Instance::watchUpdateLayout()
   WDL_WndSizer__rec *filter = m_watchresize.get_item(IDC_WATCH_FILTER);
   WDL_WndSizer__rec *repl = m_watchresize.get_itembywnd(m_hwndrepl);
   WDL_WndSizer__rec *mem = m_watchresize.get_itembywnd(m_hwndmem);
+  WDL_WndSizer__rec *prof = m_watchresize.get_item(IDC_PROF_LIST);
   if (!list || !filter || !repl) return;
 
   // controls above the list
@@ -2434,7 +2516,7 @@ void SX_Instance::watchUpdateLayout()
       { IDC_BUTTON2, true }, { IDC_BUTTON3, true }, { IDC_BUTTON1, true }, { IDC_CHECK2, false }
     };
     static const flowItem modes[] = {
-      { IDC_WATCH_MODE_VARS, false }, { IDC_WATCH_MODE_MEM, false }
+      { IDC_WATCH_MODE_VARS, false }, { IDC_WATCH_MODE_MEM, false }, { IDC_WATCH_MODE_PROF, false }
     };
     const int gap = autorefresh->real_orig.left - refresh->real_orig.right;
     const int mode_pitch = list->real_orig.top - mode->real_orig.top;
@@ -2462,7 +2544,7 @@ void SX_Instance::watchUpdateLayout()
 
   // everything below the top of the list is anchored to the bottom of the window, move it up to make room
   list->orig.bottom = list->real_orig.bottom - h;
-  static const int ids[] = { IDC_WATCH_FILTER, IDC_WATCH_ADD };
+  static const int ids[] = { IDC_WATCH_FILTER, IDC_WATCH_ADD, IDC_PROF_CLEAR };
   for (size_t x = 0; x < sizeof(ids)/sizeof(ids[0]); x ++)
   {
     WDL_WndSizer__rec *rec = m_watchresize.get_item(ids[x]);
@@ -2473,11 +2555,15 @@ void SX_Instance::watchUpdateLayout()
     }
   }
 
-  // the memory view takes the place of the list and filter
+  // the memory view takes the place of the list and filter, the profiler has a button below
   if (mem)
   {
     mem->orig = list->orig;
     mem->orig.bottom = filter->orig.bottom;
+  }
+  if (prof)
+  {
+    prof->orig = list->orig;
   }
 
   repl->orig.left = list->orig.left;
@@ -2521,6 +2607,8 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
         m_watchresize.init_item(IDC_LIST1,1,0,1,1);
         m_watchresize.init_item(IDC_WATCH_MODE_VARS,1,0,1,0);
         m_watchresize.init_item(IDC_WATCH_MODE_MEM,1,0,1,0);
+        m_watchresize.init_item(IDC_WATCH_MODE_PROF,1,0,1,0);
+        m_watchresize.init_item(IDC_PROF_LIST,1,0,1,1);
         m_watchresize.init_item(IDC_BUTTON2,1,0,1,0);
         m_watchresize.init_item(IDC_BUTTON3,1,0,1,0);
         m_watchresize.init_item(IDC_BUTTON1,1,0,1,0);
@@ -2528,10 +2616,11 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
         m_watchresize.init_item(IDC_EDIT_RECT,0,0,1,1);
         m_watchresize.init_item(IDC_WATCH_FILTER,1,1,1,1);
         m_watchresize.init_item(IDC_WATCH_ADD,1,1,1,1);
+        m_watchresize.init_item(IDC_PROF_CLEAR,1,1,1,1);
         setPlaceholderText(GetDlgItem(hwndDlg,IDC_WATCH_FILTER),__LOCALIZE("Filter, or expression to watch","jsfx_ide"));
         {
           const controlTooltip tips[] = {
-            { IDC_CHECK2, __LOCALIZE("Update the variables or memory view twice per second","jsfx_ide") },
+            { IDC_CHECK2, __LOCALIZE("Update the variables, memory or profiler view twice per second","jsfx_ide") },
             { IDC_BUTTON3, __LOCALIZE("Open in external editor","jsfx_ide") },
           };
           setTooltips(hwndDlg,tips,sizeof(tips)/sizeof(tips[0]));
@@ -2592,6 +2681,26 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
           LVCOLUMN lvc={LVCF_TEXT|LVCF_WIDTH,0,wids[2],(char*)__LOCALIZE("Refs","jsfx_ide")};
           ListView_InsertColumn(list,3,&lvc);
         }
+        {
+          HWND proflist = GetDlgItem(hwndDlg,IDC_PROF_LIST);
+          WDL_UTF8_HookListView(proflist);
+          initListColumnFit(proflist);
+          ListView_SetExtendedListViewStyleEx(proflist, LVS_EX_FULLROWSELECT, LVS_EX_FULLROWSELECT);
+          const char * const names[NUM_PROF_COLS] = {
+            __LOCALIZE("Section","jsfx_ide"),
+            __LOCALIZE("Average","jsfx_ide"),
+            __LOCALIZE("Avg %","jsfx_ide"),
+            __LOCALIZE("Peak","jsfx_ide"),
+            __LOCALIZE("Peak %","jsfx_ide"),
+            __LOCALIZE("Budget","jsfx_ide"),
+            __LOCALIZE("Runs","jsfx_ide"),
+          };
+          for (int x = 0; x < NUM_PROF_COLS; x ++)
+          {
+            LVCOLUMN lvc={LVCF_TEXT|LVCF_WIDTH,0,s_prof_col_widths[x],(char*)names[x]};
+            ListView_InsertColumn(proflist,x,&lvc);
+          }
+        }
         HWND h=GetDlgItem(hwndDlg,IDC_EDIT_RECT);
         m_editor_cur=0;
         if (h)
@@ -2612,8 +2721,6 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
           m_editor_list.Add(ed);
 
           curses_setWindowContext(h,&m_editor_curses);
-          bm_cnt=0;
-          bm_enabled=true;
         }
 
         CheckDlgButton(hwndDlg,IDC_CHECK2,BST_CHECKED);
@@ -2754,6 +2861,8 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
       }
     break;
     case WM_TIMER:
+      if (is_in_gfx()) m_prof_gfx_modal = true;
+
       if (wParam==1)
       {
         if (IsDlgButtonChecked(hwndDlg,IDC_CHECK2))
@@ -2853,10 +2962,16 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
         case IDC_WATCH_ADD:
           watchAddFromFilter();
         return 0;
+        case IDC_PROF_CLEAR:
+          m_prof_on = false; // profViewRefresh() clears when starting
+          profViewRefresh();
+        return 0;
         case IDC_WATCH_MODE_VARS:
         case IDC_WATCH_MODE_MEM:
+        case IDC_WATCH_MODE_PROF:
           {
-            const int mode = LOWORD(wParam) == IDC_WATCH_MODE_MEM ? WATCH_MODE_MEM : WATCH_MODE_VARS;
+            const int mode = LOWORD(wParam) == IDC_WATCH_MODE_MEM ? WATCH_MODE_MEM :
+                             LOWORD(wParam) == IDC_WATCH_MODE_PROF ? WATCH_MODE_PROF : WATCH_MODE_VARS;
             if (mode == m_watch_mode) break;
             watchSetMode(mode);
             if (get_ini_file)
@@ -2872,6 +2987,11 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
           if (m_watch_mode == WATCH_MODE_MEM)
           {
             memViewRefresh();
+            return 0;
+          }
+          if (m_watch_mode == WATCH_MODE_PROF)
+          {
+            profViewRefresh();
             return 0;
           }
 
@@ -3057,11 +3177,6 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
             STATS_DISP(gfx,gfx)
 
             // todo: common code list
-
-            snprintf(buf,sizeof(buf),"%.8f",100.0 * bm_usetime / (bm_lastendtime-bm_starttime));
-            STATS_DISP_SUB("@spl%");
-            snprintf(buf,sizeof(buf),"%.8f",bm_usetime / (double)bm_cnt);
-            STATS_DISP_SUB("@splAvg");
           }
 #undef STATS_DISP
 #undef STATS_DISP_SUB
@@ -3259,7 +3374,7 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
       m_watchresize.init(NULL);
       m_hwndwatch=0;
       m_watch_cache.Empty(true,free);
-      bm_enabled=false;
+      m_prof_on = false;
       #ifndef _WIN32
       s_editorWindows.DeletePtr(hwndDlg);
       if (plugin_register && !s_editorWindows.GetSize()) plugin_register("-accelerator",&accelRec);

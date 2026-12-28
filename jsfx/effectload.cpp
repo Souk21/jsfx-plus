@@ -975,6 +975,7 @@ bool SX_Instance::LoadEffect(const char *fn, int resetFlags, WDL_PtrList<void> *
   const effectLoadState *slider_src = &ls, *block_src = &ls, *serialize_src = &ls, *gfx_src = &ls, *sample_src = &ls;
 
   clear_code(resetFlags & LOADEFFECT_RESETFLAG_VARS);
+  memset(m_prof,0,sizeof(m_prof)); // before compiling, since that can run @init
   for (x=0;x<impstates.GetSize();x++)
   {
     effectLoadState *imps=impstates.Get(x);
@@ -1197,8 +1198,6 @@ bool SX_Instance::LoadEffect(const char *fn, int resetFlags, WDL_PtrList<void> *
   {
     for (x = 1; x <= MAX_EFFECT_FILES; x ++) m_filehandles[x].Close();
   }
-
-  bm_cnt=0; // reset any benchmarks
 
   m_misc_flags = ls.m_misc_flags;
 

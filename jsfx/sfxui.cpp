@@ -994,8 +994,6 @@ void SX_Instance::DoUpdate(HWND hwndDlg)
   }
 }
 
-#define GFX_TIMER_INTERVAL (m_gfx_hz<1 ? 33 : 1000/wdl_min(m_gfx_hz,300))
-
 void SX_Instance::DoRecompile(HWND hwndDlg, int resetFlags, WDL_FastString *strout)
 {
   {

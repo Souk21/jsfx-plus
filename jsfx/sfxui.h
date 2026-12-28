@@ -38,6 +38,8 @@ extern const char *g_config_slider_classname; // must implement this somewhere (
 #define MAX_EFFECT_FILES 20
 #define MAX_NCH REAPER_MAX_CHANNELS
 
+#define GFX_TIMER_INTERVAL (m_gfx_hz<1 ? 33 : 1000/wdl_min(m_gfx_hz,300)) // ms
+
 
 
 class effectSlider // jsfx parameter record
@@ -176,9 +178,9 @@ class SX_Instance
     HWND m_hwndwatch;
     WDL_WndSizer m_watchresize;
 
-    // right side of the IDE: the variable list or memory view (depending on m_watch_mode), and the REPL below
-    enum { WATCH_MODE_VARS=0, WATCH_MODE_MEM }; // saved in the .ini
-    void watchSetMode(int mode);
+    // right side of the IDE: the variable list or memory view or profiler (depending on m_watch_mode), and the REPL below
+    enum { WATCH_MODE_VARS=0, WATCH_MODE_MEM, WATCH_MODE_PROF }; // saved in the .ini
+    void watchSetMode(int mode); // also stops the profiler if not WATCH_MODE_PROF
     void watchUpdateLayout(); // updates m_watchresize's rects, caller should call watchOnResize()
     void watchOnResize(); // moves the controls, fits the columns of the lists
     // resizes columns so that they fill the list, keeping the proportions chosen by the user
@@ -189,7 +191,7 @@ class SX_Instance
       void fit(HWND list, const int *minw, int ncols); // minw: minimum widths, 0 if the column isn't resized
       int weight[MAX_COLS], last[MAX_COLS];
     };
-    ListColumnFit m_watch_colfit, m_mem_colfit;
+    ListColumnFit m_watch_colfit, m_prof_colfit, m_mem_colfit;
     bool watchGetReplRect(RECT *r) const; // in client coordinates of m_hwndwatch
     int m_watch_mode;
     double m_repl_split; // fraction of the right side's height used by the REPL
@@ -224,6 +226,8 @@ class SX_Instance
     bool m_mem_gmem; // view gmem (of the effect's options:gmem= namespace, if any) rather than local memory
     struct memViewPeak { double minv, maxv; }; // minv>maxv if no finite values
     WDL_TypedBuf<memViewPeak> m_mem_peaks; // each covers 1/GetSize() of the range
+
+    void profViewRefresh(); // updates the profiler's list, starts the profiler if needed
 
     // REPL, child of m_hwndwatch
     static WDL_DLGRET _replDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
@@ -532,9 +536,19 @@ class SX_Instance
 
     bool is_in_gfx() const { return m_in_gfx && GetCurrentThreadId() == m_main_thread; }
 
-    bool bm_enabled;
-    WDL_INT64 bm_cnt WDL_FIXALIGN;
-    double bm_starttime, bm_usetime, bm_lastendtime;
+    // profiler, only runs while displayed in the IDE.
+    // sections must only read the clock or touch m_prof if m_prof_on is set, and nothing should be added to the per-sample loops
+    enum { PROF_INIT=0, PROF_SLIDER, PROF_BLOCK, PROF_SAMPLE, PROF_GFX, PROF_NUM_SECTIONS };
+    struct profSection
+    {
+      WDL_INT64 cnt; // number of runs. for @sample, a run is a whole block
+      double total, peak; // seconds
+      double budget_total, budget_used; // seconds, excludes runs whose budget wasn't known
+      double budget_peak; // highest fraction of the budget used by a run
+    };
+    volatile bool m_prof_on; // set by the main thread while owning m_mutex, can be cleared without it
+    bool m_prof_gfx_modal; // @gfx ran a message loop (e.g. gfx_showmenu()), so its duration is meaningless
+    void profAdd(int section, double start, double budget); // start is from profTime(). only call if the profiler was on at the start
 
     WDL_PtrList<char> m_in_pinnames,m_out_pinnames;
 
@@ -560,9 +574,16 @@ class SX_Instance
     // then executes @slider code
     void exec_slider_stuff();
 
+    // runs @sample for a block. separate from process_samples() so that the profiler can't affect how its loops are compiled
+    void exec_sample_code(EEL_F *work, int num_samples, int nch);
+
     // rescans all file slider paths
     void rescan_file_sliders();
     void recurseScanDir(int whichslider, const char *root, const char *sub);
+
+    // last, to not affect the layout of what the audio thread uses
+    double m_prof_blocklen; // seconds, 0 if not known yet
+    profSection m_prof[PROF_NUM_SECTIONS]; // PROF_GFX is only used by the main thread, others are protected by m_mutex
 };
 
 void sx_provideAPIFunctionGetter(void *(*getFunc)(const char *name));

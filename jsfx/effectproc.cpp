@@ -22,9 +22,41 @@
 #endif
 
 #include "../WDL/fnv64.h"
+
+#ifdef __APPLE__
+#include <mach/mach_time.h>
+#else
 #include "../WDL/time_precise.h"
+#endif
 
 #define DENORM 1.0e-16
+
+static double profTime()
+{
+#ifdef __APPLE__
+  // time_precise() only has microsecond resolution, and isn't monotonic
+  mach_timebase_info_data_t tb;
+  mach_timebase_info(&tb);
+  return (double)mach_absolute_time() * tb.numer / tb.denom * 1.0e-9;
+#else
+  return time_precise();
+#endif
+}
+
+void SX_Instance::profAdd(int section, double start, double budget)
+{
+  const double t = profTime() - start;
+  profSection *p = m_prof + section;
+  p->cnt++;
+  p->total += t;
+  if (t > p->peak) p->peak = t;
+  if (budget > 0.0)
+  {
+    p->budget_total += budget;
+    p->budget_used += t;
+    if (t > p->budget_peak*budget) p->budget_peak = t/budget;
+  }
+}
 
 static int clearVar(const char *name, EEL_F *val, void *ctx)
 {
@@ -408,9 +440,12 @@ int *SX_Instance::get_sample_code_stats()
 
 void SX_Instance::exec_init_code()
 {
+  const bool prof = m_prof_on;
+  const double prof_start = prof ? profTime() : 0.0;
   int x;
   for (x=0;x<m_common_ch.GetSize();x++) NSEEL_code_execute((NSEEL_CODEHANDLE)m_common_ch.Get(x));
   NSEEL_code_execute(m_init_ch);
+  if (prof) profAdd(PROF_INIT,prof_start,m_prof_blocklen);
 }
 
 void SX_Instance::clear_code(bool fullReset)
@@ -782,7 +817,10 @@ void SX_Instance::exec_slider_stuff()
       }
     }
   }
+  const bool prof = m_prof_on;
+  const double prof_start = prof ? profTime() : 0.0;
   NSEEL_code_execute(m_slider_ch);
+  if (prof) profAdd(PROF_SLIDER,prof_start,m_prof_blocklen);
 }
 
 void SX_Instance::on_slider_change(int set_file_index, const char *newv)
@@ -864,9 +902,143 @@ void SX_Instance::gfx_runCode(int flag)
       flag |= ((int) m_gfx_ext_flags[0]) & (256|512|1024); // preserve plug-in set flags
       m_gfx_ext_flags[0] = (EEL_F) flag;
     }
+    const bool prof = m_prof_on;
+    const double prof_start = prof ? profTime() : 0.0;
+    m_prof_gfx_modal = false;
     NSEEL_code_execute(m_gfx_ch);
+    if (prof && !m_prof_gfx_modal) profAdd(PROF_GFX,prof_start,GFX_TIMER_INTERVAL*0.001);
   }
 
+}
+
+void SX_Instance::exec_sample_code(EEL_F *work, int num_samples, int nch)
+{
+  int numsamples = num_samples;
+  EEL_F *ptr=work;
+  const int usech = wdl_min(nch,MAX_NCH);
+  double DENORM_STATE=DENORM*0.5;
+
+  EEL_F * const SPL = m_spls;
+  if (nch<1 || !work)
+  {
+    while (numsamples--) NSEEL_code_execute(m_sample_ch);
+  }
+  else if (m_extnodenorm && *m_extnodenorm>0.5)
+  {
+    if (m_has_no_outputs)
+    {
+      if (nch > 2) while (numsamples--)
+      {
+        int i;
+        for (i = 0; i < usech; i ++) SPL[i] = ptr[i];
+        ptr+=nch;
+
+        NSEEL_code_execute(m_sample_ch);
+      }
+      else if (nch == 2) while (numsamples--)
+      {
+        SPL[0] = ptr[0];
+        SPL[1] = ptr[1];
+        ptr+=2;
+
+        NSEEL_code_execute(m_sample_ch);
+      }
+      else if (nch == 1) while (numsamples--)
+      {
+        SPL[1] = SPL[0] = *ptr++;
+        NSEEL_code_execute(m_sample_ch);
+      }
+    }
+    else
+    {
+      if (nch > 2) while (numsamples--)
+      {
+        int i;
+        for (i = 0; i < usech; i ++) SPL[i] = ptr[i];
+        NSEEL_code_execute(m_sample_ch);
+        for (i = 0; i < usech; i ++)  ptr[i] = SPL[i];
+
+        ptr+=nch;
+      }
+      else if (nch == 2) while (numsamples--)
+      {
+        SPL[0] = ptr[0];
+        SPL[1] = ptr[1];
+        NSEEL_code_execute(m_sample_ch);
+        ptr[0]=SPL[0];
+        ptr[1]=SPL[1];
+        ptr+=2;
+      }
+      else if (nch == 1) while (numsamples--)
+      {
+        SPL[1] = SPL[0] = ptr[0];
+        NSEEL_code_execute(m_sample_ch);
+        *ptr++=SPL[0];
+      }
+    }
+  }
+  else
+  {
+    if (m_has_no_outputs)
+    {
+      if (nch > 2) while (numsamples--)
+      {
+        int i;
+        for (i = 0; i < usech; i ++) SPL[i] = ptr[i]+DENORM_STATE+DENORM;
+        DENORM_STATE=-DENORM_STATE;
+        ptr+=nch;
+
+        NSEEL_code_execute(m_sample_ch);
+      }
+      else if (nch == 2) while (numsamples--)
+      {
+        SPL[0] = ptr[0]+DENORM_STATE+DENORM;
+        SPL[1] = ptr[1]+DENORM_STATE+DENORM;
+        DENORM_STATE=-DENORM_STATE;
+        ptr+=2;
+
+        NSEEL_code_execute(m_sample_ch);
+      }
+      else if (nch == 1) while (numsamples--)
+      {
+        SPL[1] = SPL[0] = ptr[0]+DENORM_STATE+DENORM;
+        DENORM_STATE=-DENORM_STATE;
+        ptr++;
+
+        NSEEL_code_execute(m_sample_ch);
+      }
+    }
+    else
+    {
+      if (nch > 2) while (numsamples--)
+      {
+        int i;
+        for (i = 0; i < usech; i ++) SPL[i] = ptr[i]+DENORM_STATE+DENORM;
+        DENORM_STATE=-DENORM_STATE;
+        NSEEL_code_execute(m_sample_ch);
+        for (i = 0; i < usech; i ++)  ptr[i] = SPL[i];
+
+        ptr+=nch;
+      }
+      else if (nch == 2) while (numsamples--)
+      {
+        SPL[0] = ptr[0]+DENORM_STATE+DENORM;
+        SPL[1] = ptr[1]+DENORM_STATE+DENORM;
+        DENORM_STATE=-DENORM_STATE;
+        NSEEL_code_execute(m_sample_ch);
+        ptr[0]=SPL[0];
+        ptr[1]=SPL[1];
+        ptr+=2;
+      }
+      else if (nch == 1) while (numsamples--)
+      {
+        SPL[1] = SPL[0] = ptr[0]+DENORM_STATE+DENORM;
+        DENORM_STATE=-DENORM_STATE;
+        NSEEL_code_execute(m_sample_ch);
+        *ptr++=SPL[0];
+      }
+    }
+  }
 }
 
 int SX_Instance::process_samples(EEL_F *work, int num_samples, int nch, int srate,
@@ -902,6 +1074,7 @@ int SX_Instance::process_samples(EEL_F *work, int num_samples, int nch, int srat
 
   if (num_samples > 0)
   {
+    const bool prof = m_prof_on;
     const bool reset_parmqs = m_need_init;
 
     if (m_need_init) // PDC variables only cleared if resetting
@@ -916,6 +1089,8 @@ int SX_Instance::process_samples(EEL_F *work, int num_samples, int nch, int srat
 
     if (m_need_init)
     {
+      if (prof) m_prof_blocklen = num_samples / (double)m_last_srate;
+
       if (m_need_init&2)
       {
         if (!m_extnoinit || *m_extnoinit < 0.5)
@@ -947,7 +1122,14 @@ int SX_Instance::process_samples(EEL_F *work, int num_samples, int nch, int srat
 
     int fpstate[2];
     eel_enterfp(fpstate);
-    NSEEL_code_execute(m_onblock_ch);
+    if (WDL_unlikely(prof))
+    {
+      m_prof_blocklen = num_samples / (double)m_last_srate;
+      const double prof_start = profTime();
+      NSEEL_code_execute(m_onblock_ch);
+      profAdd(PROF_BLOCK,prof_start,m_prof_blocklen);
+    }
+    else NSEEL_code_execute(m_onblock_ch);
 
     if (NSEEL_VM_wantfreeRAM(m_vm))
     {
@@ -973,18 +1155,6 @@ int SX_Instance::process_samples(EEL_F *work, int num_samples, int nch, int srat
       }
     }
 
-    double bm_tst=0.0;
-    bool use_bench=bm_enabled;
-    if (use_bench)
-    {
-      bm_tst=time_precise();
-      if (!bm_cnt)
-      {
-        bm_starttime=bm_tst;
-        bm_usetime=0;
-      }
-    }
-
     int i;
     if (reset_parmqs)
     {
@@ -1001,132 +1171,13 @@ int SX_Instance::process_samples(EEL_F *work, int num_samples, int nch, int srat
 
     if (m_sample_ch)
     {
-      int numsamples = num_samples;
-      EEL_F *ptr=work;
-      const int usech = wdl_min(nch,MAX_NCH);
-      double DENORM_STATE=DENORM*0.5;
-
-      EEL_F * const SPL = m_spls;
-      if (nch<1 || !work)
+      if (WDL_unlikely(prof))
       {
-        while (numsamples--) NSEEL_code_execute(m_sample_ch);
+        const double prof_start = profTime();
+        exec_sample_code(work,num_samples,nch);
+        profAdd(PROF_SAMPLE,prof_start,m_prof_blocklen);
       }
-      else if (m_extnodenorm && *m_extnodenorm>0.5)
-      {
-        if (m_has_no_outputs)
-        {
-          if (nch > 2) while (numsamples--)
-          {
-            int i;
-            for (i = 0; i < usech; i ++) SPL[i] = ptr[i];
-            ptr+=nch;
-
-            NSEEL_code_execute(m_sample_ch);
-          }
-          else if (nch == 2) while (numsamples--)
-          {
-            SPL[0] = ptr[0];
-            SPL[1] = ptr[1];
-            ptr+=2;
-
-            NSEEL_code_execute(m_sample_ch);
-          }
-          else if (nch == 1) while (numsamples--)
-          {
-            SPL[1] = SPL[0] = *ptr++;
-            NSEEL_code_execute(m_sample_ch);
-          }
-        }
-        else
-        {
-          if (nch > 2) while (numsamples--)
-          {
-            int i;
-            for (i = 0; i < usech; i ++) SPL[i] = ptr[i];
-            NSEEL_code_execute(m_sample_ch);
-            for (i = 0; i < usech; i ++)  ptr[i] = SPL[i];
-
-            ptr+=nch;
-          }
-          else if (nch == 2) while (numsamples--)
-          {
-            SPL[0] = ptr[0];
-            SPL[1] = ptr[1];
-            NSEEL_code_execute(m_sample_ch);
-            ptr[0]=SPL[0];
-            ptr[1]=SPL[1];
-            ptr+=2;
-          }
-          else if (nch == 1) while (numsamples--)
-          {
-            SPL[1] = SPL[0] = ptr[0];
-            NSEEL_code_execute(m_sample_ch);
-            *ptr++=SPL[0];
-          }
-        }
-      }
-      else
-      {
-        if (m_has_no_outputs)
-        {
-          if (nch > 2) while (numsamples--)
-          {
-            int i;
-            for (i = 0; i < usech; i ++) SPL[i] = ptr[i]+DENORM_STATE+DENORM;
-            DENORM_STATE=-DENORM_STATE;
-            ptr+=nch;
-
-            NSEEL_code_execute(m_sample_ch);
-          }
-          else if (nch == 2) while (numsamples--)
-          {
-            SPL[0] = ptr[0]+DENORM_STATE+DENORM;
-            SPL[1] = ptr[1]+DENORM_STATE+DENORM;
-            DENORM_STATE=-DENORM_STATE;
-            ptr+=2;
-
-            NSEEL_code_execute(m_sample_ch);
-          }
-          else if (nch == 1) while (numsamples--)
-          {
-            SPL[1] = SPL[0] = ptr[0]+DENORM_STATE+DENORM;
-            DENORM_STATE=-DENORM_STATE;
-            ptr++;
-
-            NSEEL_code_execute(m_sample_ch);
-          }
-        }
-        else
-        {
-          if (nch > 2) while (numsamples--)
-          {
-            int i;
-            for (i = 0; i < usech; i ++) SPL[i] = ptr[i]+DENORM_STATE+DENORM;
-            DENORM_STATE=-DENORM_STATE;
-            NSEEL_code_execute(m_sample_ch);
-            for (i = 0; i < usech; i ++)  ptr[i] = SPL[i];
-
-            ptr+=nch;
-          }
-          else if (nch == 2) while (numsamples--)
-          {
-            SPL[0] = ptr[0]+DENORM_STATE+DENORM;
-            SPL[1] = ptr[1]+DENORM_STATE+DENORM;
-            DENORM_STATE=-DENORM_STATE;
-            NSEEL_code_execute(m_sample_ch);
-            ptr[0]=SPL[0];
-            ptr[1]=SPL[1];
-            ptr+=2;
-          }
-          else if (nch == 1) while (numsamples--)
-          {
-            SPL[1] = SPL[0] = ptr[0]+DENORM_STATE+DENORM;
-            DENORM_STATE=-DENORM_STATE;
-            NSEEL_code_execute(m_sample_ch);
-            *ptr++=SPL[0];
-          }
-        }
-      }
+      else exec_sample_code(work,num_samples,nch);
     }
     eel_leavefp(fpstate);
 
@@ -1152,11 +1203,6 @@ int SX_Instance::process_samples(EEL_F *work, int num_samples, int nch, int srat
     }
     if (need_chg) on_slider_change();
 
-    if (use_bench)
-    {
-      bm_cnt++;
-      bm_usetime += (bm_lastendtime=time_precise()) - bm_tst;
-    }
     int plugin_delay = isPDC ? (int) (*m_pdc_amt+0.5) : 0;
     const int PDC_LIMIT = 256000;
     if (plugin_delay < 0) plugin_delay=0;
@@ -1895,9 +1941,10 @@ SX_Instance::SX_Instance() : m_watch_pins(false), m_note_names(wdl_freefunc)
   m_want_all_kb=false;
   m_no_meters=false;
   m_main_thread=GetCurrentThreadId();
-  bm_enabled=false;
-  bm_cnt=0;
-  bm_lastendtime=bm_starttime=bm_usetime=0;
+  m_prof_on = false;
+  m_prof_gfx_modal = false;
+  m_prof_blocklen = 0.0;
+  memset(m_prof,0,sizeof(m_prof));
   m_initcodehash= m_slidercodehash=0;
   m_uses_triggers=0;
 
