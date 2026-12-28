@@ -8,6 +8,8 @@
 #define IDD_VST_CFG                     113
 #define IDD_JSDEBUG                     114
 #define IDD_VST_CFG2                    115
+#define IDD_JSMEMVIEW                   116
+#define IDD_JSREPL                      117
 #define IDC_COMBO1                      1000
 #define IDC_BUTTON1                     1014
 #define IDC_BUTTON2                     1015
@@ -43,6 +45,22 @@
 #define IDC_BUTTON3                     1107
 #define IDC_BYPASS_FX                   1109
 #define IDC_WATCH_FILTER                1111
+#define IDC_MEM_START                   1112
+#define IDC_MEM_LENGTH                  1113
+#define IDC_MEM_GRAPH                   1114
+#define IDC_MEM_LIST                    1115
+#define IDC_MEM_GMEM                    1116
+#define IDC_MEM_HEX                     1117
+#define IDC_REPL_LOG                    1118
+#define IDC_REPL_PROMPT                 1119
+#define IDC_REPL_INPUT                  1120
+#define IDC_WATCH_MODE_VARS             1121
+#define IDC_WATCH_MODE_MEM              1122
+#define IDC_AUTORELOAD                  1123
+#define IDC_WATCH_MODE_PROF             1124
+#define IDC_PROF_LIST                   1125
+#define IDC_PROF_CLEAR                  1126
+#define IDC_WATCH_ADD                   1127
 #define IDC_KNOB                        1449
 #define IDC_SAVE_PRESET                 40008
 #define IDC_SAVE_PRESET_ASDEFAULT       40009
@@ -61,7 +79,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        106
 #define _APS_NEXT_COMMAND_VALUE         40015
-#define _APS_NEXT_CONTROL_VALUE         1112
+#define _APS_NEXT_CONTROL_VALUE         1124
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

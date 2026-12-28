@@ -359,6 +359,28 @@ void SX_Instance::set_gmem_name(const char *name)
   }
 }
 
+int SX_Instance::gmemGetSize() const
+{
+  return m_vm && ((const compileContext *)m_vm)->gram_blocks ?
+    NSEEL_RAM_BLOCKS_GMEM_NAMED*NSEEL_RAM_ITEMSPERBLOCK : NSEEL_SHARED_GRAM_SIZE;
+}
+
+const EEL_F *SX_Instance::gmemGetPtr(unsigned int addr) const
+{
+  if (!m_vm || addr >= (unsigned int)gmemGetSize()) return NULL;
+
+  // same lookup as __NSEEL_RAMAllocGMEM(), but viewing shouldn't allocate
+  void ** const gram = (void **)((const compileContext *)m_vm)->gram_blocks; // set by set_gmem_name()
+  if (gram)
+  {
+    EEL_F ** const blocks = (EEL_F **)*gram;
+    const EEL_F *block = blocks ? blocks[addr/NSEEL_RAM_ITEMSPERBLOCK] : NULL;
+    return block ? block + addr%NSEEL_RAM_ITEMSPERBLOCK : NULL;
+  }
+  const EEL_F *shared = nseel_gmembuf_default;
+  return shared ? shared + addr : NULL;
+}
+
 int *SX_Instance::get_init_code_stats()
 {
   return NSEEL_code_getstats(m_init_ch);
@@ -409,6 +431,12 @@ void SX_Instance::clear_code(bool fullReset)
       NSEEL_code_free((NSEEL_CODEHANDLE)m_common_ch.Get(x));
     }
     m_common_ch.Empty();
+
+    for(x=0;x<m_repl_ch.GetSize();x++)
+    {
+      NSEEL_code_free((NSEEL_CODEHANDLE)m_repl_ch.Get(x));
+    }
+    m_repl_ch.Empty();
 
     NSEEL_code_compile_ex(m_vm,NULL,0,NSEEL_CODE_COMPILE_FLAG_COMMONFUNCS_RESET);
   }
@@ -1680,8 +1708,13 @@ void sx_set_host_ctx(SX_Instance *inst, void* hostctx, void (*slider_automate)(v
   }
 }
 
+#define REPL_RESULT_VAR "__repl_result"
+
 EEL_F *sx_effect_var_resolver(void *userctx, const char *name)
 {
+  if (((SX_Instance *)userctx)->m_repl_compiling && !stricmp(name,REPL_RESULT_VAR))
+    return &((SX_Instance *)userctx)->m_repl_result;
+
   if (!strnicmp(name,"spl",3) && name[3]>='0' && name[3]<='9')
   {
     const char *p = name+4;
@@ -1699,13 +1732,141 @@ EEL_F *sx_effect_var_resolver(void *userctx, const char *name)
   return NULL;
 }
 
+// finds the last top-level statement which isn't a function definition, returns false if none
+static bool replFindResultStatement(const char *code, int *startOut, int *endOut, bool *has_func)
+{
+  const char *p = code, * const endptr = code + strlen(code);
+  bool rv = false;
+  *has_func = false;
+  for (;;)
+  {
+    const char *start = NULL, *end = NULL, *tok;
+    int l, state = 0, ntok = 0, paren = 0, bracket = 0;
+    bool is_func = false;
+    while (NULL != (tok = nseel_simple_tokenizer(&p,endptr,&l,&state)))
+    {
+      if (*tok == '/' && l > 1 && (tok[1] == '/' || tok[1] == '*')) continue; // comment
+      if (*tok == ';')
+      {
+        if (start && paren < 1 && bracket < 1) break;
+        continue;
+      }
+
+      if (!ntok) is_func = l == 8 && !strnicmp(tok,"function",8);
+      else if (ntok == 1 && is_func) is_func = *tok == '_' || (*tok > 0 && isalpha(*tok));
+      ntok++;
+
+      if (*tok == '(') paren++;
+      else if (*tok == ')') { if (paren > 0) paren--; }
+      else if (*tok == '[') bracket++;
+      else if (*tok == ']') { if (bracket > 0) bracket--; }
+
+      if (!start) start = tok;
+      end = tok + l;
+    }
+    if (!start) return rv;
+
+    if (is_func) *has_func = true;
+    else
+    {
+      *startOut = (int) (start - code);
+      *endOut = (int) (end - code);
+      rv = true;
+    }
+  }
+}
+
+bool SX_Instance::replEval(const char *code, WDL_FastString *out)
+{
+  out->Set("");
+  if (!m_vm || is_in_gfx()) // see memViewRefresh()
+  {
+    out->Set("effect is busy");
+    return false;
+  }
+
+  int start = 0, end = 0;
+  bool has_func = false;
+  const bool has_result = replFindResultStatement(code,&start,&end,&has_func);
+  if (!has_result && !has_func) return true;
+
+  WDL_FastString wrapped(code);
+  if (has_result)
+  {
+    wrapped.Insert(")",end);
+    wrapped.Insert(REPL_RESULT_VAR "=(",start);
+  }
+
+  // functions are only visible to later input if common, in which case the code can't be freed
+  const int flags = has_func ? NSEEL_CODE_COMPILE_FLAG_COMMONFUNCS : 0;
+
+  WDL_MutexLock lock(&m_mutex);
+
+  if (m_need_init) on_slider_change();
+
+  m_repl_result = 0.0;
+  m_repl_compiling = true;
+  NSEEL_CODEHANDLE ch = doCompileCode(wrapped.Get(),0,flags);
+  if (!ch)
+  {
+    const char *err = NSEEL_code_getcodeerror(m_vm);
+    out->Set(err ? err : "error compiling");
+
+    // prefer an error which quotes the code as entered
+    NSEEL_CODEHANDLE ch2 = doCompileCode(code,0,flags);
+    if (!ch2 && (err = NSEEL_code_getcodeerror(m_vm))) out->Set(err);
+    if (ch2 && has_func) m_repl_ch.Add(ch2);
+    else NSEEL_code_free(ch2);
+
+    // remove line number
+    const char *p = out->Get();
+    while (*p >= '0' && *p <= '9') p++;
+    if (p > out->Get() && p[0] == ':' && p[1] == ' ') out->DeleteSub(0,(int) (p+2-out->Get()));
+  }
+  m_repl_compiling = false;
+  update_var_names(); // compiling can add variables
+
+  if (!ch) return false;
+
+  NSEEL_code_execute(ch);
+  if (has_func) m_repl_ch.Add(ch);
+  else NSEEL_code_free(ch);
+
+  if (!has_result) return true;
+
+  const double v = m_repl_result;
+  out->SetFormatted(64,"%.15g",v);
+  if (v >= EEL_STRING_LITERAL_BASE && v <= EEL_STRING_DBG_DESC && v == floor(v))
+  {
+    // might be a string, or just a number
+    m_string_sermutex.Enter();
+    const char *str = GetStringForIndex(v);
+    if (str) out->AppendFormatted(1024,"  (string: \"%.900s\")",str);
+    m_string_sermutex.Leave();
+  }
+  return true;
+}
+
 int g_last_srate;
-SX_Instance::SX_Instance() : m_note_names(wdl_freefunc)
+SX_Instance::SX_Instance() : m_watch_pins(false), m_note_names(wdl_freefunc)
 {
   m_embed_refstate = 0;
   curses_registerChildClass(g_hInst);
   memset(&m_editor_curses,0,sizeof(m_editor_curses));
   m_hwndwatch = NULL;
+  m_hwndmem = m_hwndrepl = NULL;
+  m_watch_mode = WATCH_MODE_VARS;
+  m_repl_split = 0.3;
+  m_mem_expr[1].Set("64");
+  m_mem_err = NULL;
+  m_mem_addr = m_mem_rows = 0;
+  m_mem_graph = false;
+  m_mem_gmem = false;
+  m_mem_hex = false;
+  m_mem_cache_start = m_mem_cache_cnt = 0;
+  m_repl_history_pos = 0;
+  m_repl_result = 0.0;
+  m_repl_compiling = false;
   m_editor_cur=0;
   m_hwnd = NULL;
   m_wnd_bottomofcontrols=30;
@@ -1811,6 +1972,8 @@ SX_Instance::~SX_Instance()
   curses_unregisterChildClass(g_hInst);
   m_editor_list.Empty(true); // deleting the active m_editor will clear m_editor_curses
   m_watchlist.Empty(true);
+  m_watch_exprs.Empty(true);
+  m_repl_history.Empty(true,free);
 
   if (m_hwnd)
   {

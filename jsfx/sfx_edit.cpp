@@ -14,6 +14,11 @@
 #include "../WDL/swell/swell.h"
 #endif
 #include <math.h>
+#include <float.h>
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#include <objc/message.h>
+#endif
 #include "sfxui.h"
 #include "../WDL/win32_utf8.h"
 #include "../WDL/win32_curses/curses.h"
@@ -782,8 +787,17 @@ int SX_Editor::peek_get_token_info(const char *name, char *sstr, size_t sstr_sz,
   return r;
 }
 
-#define SetListViewRow(list,l,i,name,val,rc) _SetListViewRow(&m_watch_cache, list,l,i,name,val,rc)
-static void _SetListViewRow(WDL_PtrList<char> *prev_val_cache, HWND list, int l, int i, const char *name, const char *val, int rc)
+#if defined(_WIN32) || defined(__APPLE__)
+#define WATCH_PIN_ON "\xe2\x98\x91" // ballot box with check
+#define WATCH_PIN_OFF "\xe2\x98\x90"
+#else
+#define WATCH_PIN_ON "[x]" // SWELL-generic has no font fallback for missing glyphs
+#define WATCH_PIN_OFF "[ ]"
+#endif
+
+#define SetListViewRow(list,l,i,name,val,rc) _SetListViewRow(&m_watch_cache, list,l,i,"",name,val,rc)
+#define SetListViewRowPin(list,l,i,pinned,name,val,rc) _SetListViewRow(&m_watch_cache, list,l,i,(pinned) ? WATCH_PIN_ON : WATCH_PIN_OFF,name,val,rc)
+static void _SetListViewRow(WDL_PtrList<char> *prev_val_cache, HWND list, int l, int i, const char *pin, const char *name, const char *val, int rc)
 {
   char rcb[64];
   if (rc < 0) rcb[0]=0; else sprintf(rcb,"%d",rc);
@@ -795,7 +809,7 @@ static void _SetListViewRow(WDL_PtrList<char> *prev_val_cache, HWND list, int l,
   int chg_mask = 0;
   for (int x = 0; x < NUM_WATCHLIST_COLS; x ++)
   {
-    const char *tv = x==0?name : x==1?val : x==2?rcb:"";
+    const char *tv = x==0?pin : x==1?name : x==2?val : x==3?rcb:"";
     char *cv = prev_val_cache->Get(cache_idx+x);
     if (strcmp(tv?tv:"",cv?cv:""))
     {
@@ -810,16 +824,18 @@ static void _SetListViewRow(WDL_PtrList<char> *prev_val_cache, HWND list, int l,
     LVITEM item={0,};
     item.mask = LVIF_TEXT;
     item.iItem = i;
-    item.pszText=(char*)name;
+    item.pszText=(char*)pin;
     int a=ListView_InsertItem(list, &item);
-    ListView_SetItemText(list,a,1,(char*)val);
-    ListView_SetItemText(list,a,2,(char*)rcb);
+    ListView_SetItemText(list,a,1,(char*)name);
+    ListView_SetItemText(list,a,2,(char*)val);
+    ListView_SetItemText(list,a,3,(char*)rcb);
   }
   else
   {
-    if (chg_mask&1) ListView_SetItemText(list,i,0,(char*)name);
-    if (chg_mask&2) ListView_SetItemText(list,i,1,(char*)val);
-    if (chg_mask&4) ListView_SetItemText(list,i,2,(char*)rcb);
+    if (chg_mask&1) ListView_SetItemText(list,i,0,(char*)pin);
+    if (chg_mask&2) ListView_SetItemText(list,i,1,(char*)name);
+    if (chg_mask&4) ListView_SetItemText(list,i,2,(char*)val);
+    if (chg_mask&8) ListView_SetItemText(list,i,3,(char*)rcb);
   }
 }
 
@@ -922,6 +938,26 @@ static int acProc(MSG *msg, accelerator_register_t *ctx)
           SendMessage(msg->hwnd,msg->message,msg->wParam,msg->lParam);
           return 1;
         }
+
+        // virtual key codes overlap with characters, e.g. VK_DOWN is '('
+        if (msg->message == WM_KEYDOWN && (msg->lParam & FVIRTKEY) && !(msg->lParam & (FCONTROL|FALT|FSHIFT)))
+        {
+          SX_Instance *inst = (SX_Instance *)GetWindowLongPtr(h,GWLP_USERDATA);
+          HWND input = inst && inst->m_hwndrepl ? GetDlgItem(inst->m_hwndrepl,IDC_REPL_INPUT) : NULL;
+          HWND foc = GetFocus();
+          if (input && (foc == input || IsChild(input,foc)) && inst->replOnKey(msg->wParam)) return 1;
+        }
+
+        if (msg->message == WM_KEYDOWN && msg->wParam == VK_RETURN &&
+            (msg->lParam & (FVIRTKEY|FCONTROL|FALT|FSHIFT)) == (FVIRTKEY|FCONTROL)) // Cmd+Enter on macOS
+        {
+          HWND filter = GetDlgItem(h,IDC_WATCH_FILTER), foc = GetFocus();
+          if (filter && (foc == filter || IsChild(filter,foc)))
+          {
+            PostMessage(h,WM_COMMAND,IDC_WATCH_ADD,0);
+            return 1;
+          }
+        }
         return 0;
       }
     }
@@ -931,7 +967,1524 @@ static int acProc(MSG *msg, accelerator_register_t *ctx)
 
 static accelerator_register_t accelRec = { acProc, true, };
 
+#else
+
+static WNDPROC s_repl_input_oldproc;
+static LRESULT CALLBACK replInputProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+  switch (uMsg)
+  {
+    case WM_GETDLGCODE:
+      if (lParam && ((const MSG *)lParam)->message == WM_KEYDOWN && ((const MSG *)lParam)->wParam == VK_RETURN)
+        return DLGC_WANTALLKEYS;
+    break;
+    case WM_KEYDOWN:
+      {
+        SX_Instance *inst = (SX_Instance *)GetWindowLongPtr(GetParent(hwnd),GWLP_USERDATA);
+        if (inst && inst->replOnKey(wParam)) return 0;
+      }
+    break;
+    case WM_CHAR:
+      if (wParam == '\r') return 0; // avoid beep
+    break;
+  }
+  return CallWindowProc(s_repl_input_oldproc,hwnd,uMsg,wParam,lParam);
+}
+
+static WNDPROC s_watch_filter_oldproc;
+static LRESULT CALLBACK watchFilterProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+  const bool ctrl = (GetKeyState(VK_CONTROL)&0x8000) && !(GetKeyState(VK_MENU)&0x8000) && !(GetKeyState(VK_SHIFT)&0x8000);
+  switch (uMsg)
+  {
+    case WM_GETDLGCODE:
+      if (ctrl && lParam && ((const MSG *)lParam)->message == WM_KEYDOWN && ((const MSG *)lParam)->wParam == VK_RETURN)
+        return DLGC_WANTALLKEYS;
+    break;
+    case WM_KEYDOWN:
+      if (ctrl && wParam == VK_RETURN)
+      {
+        PostMessage(GetParent(hwnd),WM_COMMAND,IDC_WATCH_ADD,0);
+        return 0;
+      }
+    break;
+    case WM_CHAR:
+      if (wParam == '\n') return 0; // Ctrl+Enter, avoid beep
+    break;
+  }
+  return CallWindowProc(s_watch_filter_oldproc,hwnd,uMsg,wParam,lParam);
+}
+
 #endif
+
+// in m_watchresize units
+#define REPL_SPLITTER_SIZE 10 // height of the draggable gap above the REPL
+#define REPL_MIN_SIZE 70
+#define WATCH_MIN_LIST_SIZE 90 // enough for the memory view's controls and a few rows
+
+WDL_DLGRET SX_Instance::_memViewDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+  if (uMsg == WM_INITDIALOG) SetWindowLongPtr(hwndDlg,GWLP_USERDATA,lParam);
+  SX_Instance *_this = (SX_Instance *)GetWindowLongPtr(hwndDlg,GWLP_USERDATA);
+  return _this ? _this->MemViewDlgProc(hwndDlg,uMsg,wParam,lParam) : 0;
+}
+
+WDL_DLGRET SX_Instance::_replDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+  if (uMsg == WM_INITDIALOG) SetWindowLongPtr(hwndDlg,GWLP_USERDATA,lParam);
+  SX_Instance *_this = (SX_Instance *)GetWindowLongPtr(hwndDlg,GWLP_USERDATA);
+  return _this ? _this->ReplDlgProc(hwndDlg,uMsg,wParam,lParam) : 0;
+}
+
+// evaluates the expressions of the memory view and variable list, with the same precedences and semantics as EEL2.
+// supports numbers, existing variables, [] and gmem[], operators other than assignments, and the math functions of evalFunction()
+// this doesn't use the EEL compiler because evaluating on every refresh shouldn't be able to have side effects
+class IdeExpr
+{
+  public:
+    IdeExpr(SX_Instance *inst) : m_inst(inst), m_p(""), m_depth(0), m_err(NULL) { }
+
+    bool eval(const char *str, double *out) // caller must own SX_Instance::m_mutex
+    {
+      m_p = str;
+      m_depth = 0;
+      m_err = NULL;
+      m_errname.Set("");
+      m_unknown.Set("");
+      *out = parseExpr();
+      if (!m_err && *m_p) setErr(__LOCALIZE("syntax error","jsfx_ide"),str,(int)strlen(str));
+      if (m_err)
+      {
+        if (!m_errname.GetLength()) m_errname.Set(str); // unexpected end
+        return false;
+      }
+
+      if (m_unknown.GetLength())
+      {
+        setErr(__LOCALIZE("unknown variable","jsfx_ide"),m_unknown.Get(),m_unknown.GetLength());
+        return false;
+      }
+      return true;
+    }
+
+    const char *getErr() const { return m_err; }
+    const char *getErrName() const { return m_errname.Get(); }
+    bool isUnknownVar() const { return m_err && m_unknown.GetLength() && !strcmp(m_errname.Get(),m_unknown.Get()); } // valid, might work after a recompile
+
+  private:
+    SX_Instance *m_inst;
+    const char *m_p;
+    int m_depth;
+    const char *m_err;
+    WDL_FastString m_errname;
+    WDL_FastString m_unknown; // first unknown variable. not in m_err, so that the rest is still checked
+
+    enum { OP_LOGICAL_AND, OP_LOGICAL_OR, OP_LT, OP_GT, OP_LTE, OP_GTE, OP_EQ, OP_EQ_EXACT, OP_NE, OP_NE_EXACT,
+           OP_AND, OP_OR, OP_XOR, OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_SHL, OP_SHR, OP_POW };
+
+    void setErr(const char *err, const char *name, int namelen)
+    {
+      if (m_err) return;
+      m_err = err;
+      m_errname.Set(name,namelen);
+    }
+
+    char peek() // skips whitespace
+    {
+      while (*m_p == ' ' || *m_p == '\t') m_p++;
+      return *m_p;
+    }
+
+    static bool isTrue(double v) { return fabs(v) >= NSEEL_CLOSEFACTOR; }
+
+    double parseExpr()
+    {
+      const double v = parseBinary(0);
+      if (m_err || peek() != '?') return v;
+
+      const char * const start = m_p++;
+      const double a = parseExpr();
+      expect(':',start);
+      const double b = m_err ? 0.0 : parseExpr();
+      return isTrue(v) ? a : b;
+    }
+
+    // precedences are from eel2.y. unlike in C, each of + - * / has its own
+    bool peekOperator(int *op, int *len, int *prec)
+    {
+      static const struct { const char *str; int op, prec; } ops[] = { // longest first
+        { "===", OP_EQ_EXACT, 1 }, { "!==", OP_NE_EXACT, 1 },
+        { "&&", OP_LOGICAL_AND, 0 }, { "||", OP_LOGICAL_OR, 0 },
+        { "==", OP_EQ, 1 }, { "!=", OP_NE, 1 }, { "<=", OP_LTE, 1 }, { ">=", OP_GTE, 1 },
+        { "<<", OP_SHL, 7 }, { ">>", OP_SHR, 7 },
+        { "<", OP_LT, 1 }, { ">", OP_GT, 1 },
+        { "&", OP_AND, 2 }, { "|", OP_OR, 2 }, { "~", OP_XOR, 2 },
+        { "+", OP_ADD, 3 }, { "-", OP_SUB, 4 }, { "*", OP_MUL, 5 }, { "/", OP_DIV, 6 },
+        { "%", OP_MOD, 7 }, { "^", OP_POW, 8 },
+      };
+      peek();
+      for (size_t x = 0; x < sizeof(ops)/sizeof(ops[0]); x ++)
+      {
+        const int l = (int)strlen(ops[x].str);
+        if (!strncmp(m_p,ops[x].str,l))
+        {
+          *op = ops[x].op;
+          *len = l;
+          *prec = ops[x].prec;
+          return true;
+        }
+      }
+      return false;
+    }
+
+    double parseBinary(int minprec)
+    {
+      double v = parseValue();
+      int op, len, prec;
+      while (!m_err && peekOperator(&op,&len,&prec) && prec >= minprec)
+      {
+        m_p += len;
+        const double v2 = parseBinary(prec+1);
+        if (!m_err) v = evalOperator(op,v,v2);
+      }
+      return v;
+    }
+
+    // converting an out of range value is undefined, and it can be anything here
+    static WDL_INT64 toInt64(double v) { return v > -9.2e18 && v < 9.2e18 ? (WDL_INT64)v : 0; }
+#if !defined(__x86_64__) && !defined(_M_X64)
+    static int toInt(double v) { return v > -2147483649.0 && v < 2147483648.0 ? (int)v : 0; }
+#endif
+
+    static double evalOperator(int op, double a, double b)
+    {
+      switch (op)
+      {
+        case OP_LOGICAL_AND: return isTrue(a) && isTrue(b) ? 1.0 : 0.0;
+        case OP_LOGICAL_OR: return isTrue(a) || isTrue(b) ? 1.0 : 0.0;
+        case OP_LT: return a < b ? 1.0 : 0.0;
+        case OP_GT: return a > b ? 1.0 : 0.0;
+        case OP_LTE: return a <= b ? 1.0 : 0.0;
+        case OP_GTE: return a >= b ? 1.0 : 0.0;
+        case OP_EQ: return fabs(a-b) < NSEEL_CLOSEFACTOR ? 1.0 : 0.0;
+        case OP_EQ_EXACT: return a == b ? 1.0 : 0.0;
+        case OP_NE: return fabs(a-b) >= NSEEL_CLOSEFACTOR ? 1.0 : 0.0;
+        case OP_NE_EXACT: return a != b ? 1.0 : 0.0;
+        case OP_AND: return (double) (toInt64(a) & toInt64(b));
+        case OP_OR: return (double) (toInt64(a) | toInt64(b));
+        case OP_XOR: return (double) (toInt64(a) ^ toInt64(b));
+        case OP_ADD: return a + b;
+        case OP_SUB: return a - b;
+        case OP_MUL: return a * b;
+        case OP_DIV: return a / b;
+        case OP_MOD:
+          {
+            const WDL_INT64 d = toInt64(fabs(b));
+            return d ? (double) (toInt64(fabs(a)) % d) : 0.0;
+          }
+#if defined(__x86_64__) || defined(_M_X64)
+        // same as nseel_asm_shl/shr, which shift the zero-extended value and keep the low 32 bits
+        case OP_SHL: return (double) (int) (unsigned int) ((WDL_UINT64)(unsigned int)toInt64(a) << (toInt64(b)&63));
+        case OP_SHR: return (double) (int) (unsigned int) ((WDL_UINT64)(unsigned int)toInt64(a) >> (toInt64(b)&63));
+#else
+        case OP_SHL: return (double) (int) ((unsigned int)toInt(a) << (toInt(b)&31));
+        case OP_SHR: return (double) (toInt(a) >> (toInt(b)&31));
+#endif
+        case OP_POW: return pow(a,b);
+      }
+      return 0.0;
+    }
+
+    // returns the number of parameters, or 0 if not supported
+    static int evalFunction(const char *name, double a, double b, double *out)
+    {
+      #define FUNC(n,np,v) if (!stricmp(name,n)) { *out = (v); return np; }
+      FUNC("abs",1,fabs(a))
+      FUNC("floor",1,floor(a))
+      FUNC("ceil",1,ceil(a))
+      FUNC("sign",1,a > 0.0 ? 1.0 : a < 0.0 ? -1.0 : 0.0)
+      FUNC("sqr",1,a*a)
+      FUNC("sqrt",1,sqrt(fabs(a)))
+      FUNC("invsqrt",1,1.0/sqrt(a))
+      FUNC("sin",1,sin(a))
+      FUNC("cos",1,cos(a))
+      FUNC("tan",1,tan(a))
+      FUNC("asin",1,asin(a))
+      FUNC("acos",1,acos(a))
+      FUNC("atan",1,atan(a))
+      FUNC("exp",1,exp(a))
+      FUNC("log",1,log(a))
+      FUNC("log10",1,log10(a))
+      FUNC("min",2,a < b ? a : b)
+      FUNC("max",2,a > b ? a : b)
+      FUNC("pow",2,pow(a,b))
+      FUNC("atan2",2,atan2(a,b))
+      #undef FUNC
+      return 0;
+    }
+
+    double parseFunction(const char *name) // m_p is at the opening parenthesis
+    {
+      const char * const start = m_p++;
+      double parms[2] = { 0.0, 0.0 }, v = 0.0;
+      const int np = evalFunction(name,0.0,0.0,&v);
+      if (!np)
+      {
+        setErr(__LOCALIZE("function not supported here","jsfx_ide"),name,(int)strlen(name));
+        return 0.0;
+      }
+      for (int x = 0; x < np && !m_err; x ++)
+      {
+        if (x) expect(',',start);
+        if (!m_err) parms[x] = parseExpr();
+      }
+      expect(')',start);
+      if (!m_err) evalFunction(name,parms[0],parms[1],&v);
+      return v;
+    }
+
+    double getVariable(const char *name)
+    {
+      const char *gname = NULL;
+      if (!strnicmp(name,"_global.",8) && name[8]) gname = name+8;
+      else if (!strnicmp(name,"reg",3) && isdigit((unsigned char)name[3]) && isdigit((unsigned char)name[4]) && !name[5]) gname = name;
+
+      if (gname)
+      {
+        // NSEEL_VM_getvar() would keep all globals allocated
+        NSEEL_HOSTSTUB_EnterMutex();
+        const nseel_globalVarItem *p = nseel_globalreg_list;
+        while (p && stricmp(p->name,gname)) p = p->_next;
+        const double v = p ? p->data : 0.0;
+        NSEEL_HOSTSTUB_LeaveMutex();
+        if (p) return v;
+      }
+      else
+      {
+        const EEL_F *var = sx_effect_var_resolver(m_inst,name); // splX
+        if (!var) var = NSEEL_VM_getvar(m_inst->m_vm,name);
+        if (var) return *var;
+      }
+
+      if (!m_unknown.GetLength()) m_unknown.Set(name);
+      return 0.0;
+    }
+
+    double parseIndex(const char *start) // m_p is at the opening bracket
+    {
+      m_p++;
+      const double v = peek() != ']' ? parseExpr() : 0.0;
+      expect(']',start);
+      return v;
+    }
+
+    double parseValue()
+    {
+      const char c = peek();
+      const char * const start = m_p;
+      if (++m_depth > 100)
+      {
+        setErr(__LOCALIZE("syntax error","jsfx_ide"),start,(int)strlen(start));
+        return 0.0;
+      }
+
+      double v = 0.0;
+      if (c == '-' || c == '+' || c == '!')
+      {
+        m_p++;
+        v = parseValue();
+        m_depth--;
+        return c == '-' ? -v : c == '!' ? (isTrue(v) ? 0.0 : 1.0) : v;
+      }
+
+      if (c == '(')
+      {
+        m_p++;
+        v = parseExpr();
+        expect(')',start);
+      }
+      else if ((c == '0' || c == '$') && (m_p[1] == 'x' || m_p[1] == 'X') && isxdigit((unsigned char)m_p[2]))
+      {
+        char *end = NULL;
+        v = (double) strtoul(m_p+2,&end,16);
+        m_p = end;
+      }
+      else if ((c >= '0' && c <= '9') || (c == '.' && m_p[1] >= '0' && m_p[1] <= '9'))
+      {
+        // not atof(), which supports exponents
+        char buf[128];
+        int l = 0;
+        while ((*m_p >= '0' && *m_p <= '9') || *m_p == '.')
+        {
+          if (l < (int)sizeof(buf)-1) buf[l++] = *m_p;
+          m_p++;
+        }
+        buf[l] = 0;
+        v = atof(buf);
+      }
+      else if (c == '$' || c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
+      {
+        m_p++;
+        while (*m_p > 0 && (isalnum((unsigned char)*m_p) || *m_p == '_' || *m_p == '.')) m_p++;
+        WDL_FastString name;
+        name.Set(start,(int)(m_p-start));
+        const char next = peek();
+        if (c == '$')
+        {
+          if (!stricmp(name.Get(),"$pi")) v = 3.141592653589793;
+          else if (!stricmp(name.Get(),"$e")) v = 2.718281828459045;
+          else if (!stricmp(name.Get(),"$phi")) v = 1.618033988749895;
+          else setErr(__LOCALIZE("syntax error","jsfx_ide"),start,(int)strlen(start));
+        }
+        else if (next == '(')
+        {
+          v = parseFunction(name.Get());
+        }
+        else if (next == '[' && !stricmp(name.Get(),"gmem"))
+        {
+          v = parseIndex(start) + NSEEL_CLOSEFACTOR;
+          const EEL_F *mem = !m_err && v >= 0.0 && v < (double)m_inst->gmemGetSize() ? m_inst->gmemGetPtr((unsigned int)v) : NULL;
+          v = mem ? *mem : 0.0;
+        }
+        else v = getVariable(name.Get());
+      }
+      else
+      {
+        setErr(__LOCALIZE("syntax error","jsfx_ide"),start,(int)strlen(start));
+      }
+
+      while (!m_err && peek() == '[')
+      {
+        v += parseIndex(start);
+        v += NSEEL_CLOSEFACTOR;
+        const EEL_F *mem = v >= 0.0 && v < (double)(NSEEL_RAM_BLOCKS*NSEEL_RAM_ITEMSPERBLOCK) ?
+          NSEEL_VM_getramptr_noalloc(m_inst->m_vm,(unsigned int)v,NULL) : NULL;
+        v = mem ? *mem : 0.0;
+      }
+      m_depth--;
+      return v;
+    }
+
+    void expect(char c, const char *start)
+    {
+      if (peek() == c) m_p++;
+      else setErr(__LOCALIZE("syntax error","jsfx_ide"),start,(int)strlen(start));
+    }
+};
+
+int SX_Instance::memViewGetSize() const
+{
+  return m_mem_gmem ? gmemGetSize() : NSEEL_RAM_BLOCKS*NSEEL_RAM_ITEMSPERBLOCK;
+}
+
+const EEL_F *SX_Instance::memViewGetPtr(unsigned int addr) const
+{
+  if (!m_vm || addr >= (unsigned int)memViewGetSize()) return NULL;
+  return m_mem_gmem ? gmemGetPtr(addr) : NSEEL_VM_getramptr_noalloc(m_vm,addr,NULL);
+}
+
+void SX_Instance::memViewRefresh()
+{
+  // if @gfx is running, m_init_mutex is held and locking m_mutex could deadlock with the audio thread
+  if (!m_hwndmem || m_watch_mode != WATCH_MODE_MEM || is_in_gfx()) return;
+
+  static const int ids[2] = { IDC_MEM_START, IDC_MEM_LENGTH };
+  int x;
+  for (x = 0; x < 2; x ++)
+  {
+    char buf[512], *p = buf;
+    buf[0]=0;
+    GetDlgItemText(m_hwndmem,ids[x],buf,sizeof(buf));
+    while (*p == ' ' || *p == '\t') p++;
+    int l = (int)strlen(p);
+    while (l > 0 && (p[l-1] == ' ' || p[l-1] == '\t')) l--;
+    m_mem_expr[x].Set(p,l);
+  }
+
+  double v[2] = { 0.0, 0.0 };
+  WDL_FastString errname;
+  const char *err = NULL;
+
+  m_mutex.Enter();
+  const double memsize = (double)memViewGetSize();
+  if (!m_vm)
+  {
+    err = __LOCALIZE("effect not loaded","jsfx_ide");
+  }
+  else
+  {
+    IdeExpr expr(this);
+    for (x = 0; x < 2 && !err; x ++)
+    {
+      if (m_mem_expr[x].GetLength() && !expr.eval(m_mem_expr[x].Get(),&v[x]))
+      {
+        err = expr.getErr();
+        errname.Set(expr.getErrName());
+      }
+    }
+  }
+  m_mutex.Leave();
+
+  int addr = 0, rows = 0;
+  if (!err)
+  {
+    const double start = floor(v[0] + NSEEL_CLOSEFACTOR), len = floor(v[1] + NSEEL_CLOSEFACTOR);
+    if (!(start >= 0.0 && start < memsize)) // also if NaN
+    {
+      err = __LOCALIZE("not a valid address","jsfx_ide");
+      errname.Set(m_mem_expr[0].Get());
+    }
+    else if (!(len >= 1.0))
+    {
+      err = __LOCALIZE("not a valid length","jsfx_ide");
+      errname.Set(m_mem_expr[1].Get());
+    }
+    else
+    {
+      addr = (int)start;
+      rows = (int)wdl_min(len,memsize - start);
+    }
+  }
+  if (err) rows = 1;
+
+  // display anything more complicated than a variable as (expression)[index]
+  // for gmem, memViewGetText() displays gmem[expression+index]
+  WDL_FastString name;
+  name.Set(m_mem_expr[0].Get());
+  for (const char *p = name.Get(); *p && !m_mem_gmem; p ++)
+  {
+    if (*p > 0 && !isalnum((unsigned char)*p) && *p != '_' && *p != '.')
+    {
+      name.Insert("(",0);
+      name.Append(")");
+      break;
+    }
+  }
+
+  bool redraw = err != m_mem_err || addr != m_mem_addr ||
+                strcmp(name.Get(),m_mem_name.Get()) || strcmp(errname.Get(),m_mem_errname.Get());
+
+  m_mem_err = err;
+  m_mem_errname.Set(errname.Get());
+  m_mem_name.Set(name.Get());
+  m_mem_addr = addr;
+
+  HWND list = GetDlgItem(m_hwndmem,IDC_MEM_LIST);
+  if (rows != m_mem_rows)
+  {
+    m_mem_rows = rows;
+    m_mem_cache_cnt = 0;
+    redraw = true;
+    ListView_SetItemCount(list,rows);
+  }
+
+  if (m_mem_graph)
+  {
+    RECT r;
+    if (!memViewGetGraphRect(&r)) return;
+
+    WDL_TypedBuf<memViewPeak> old;
+    old.Add(m_mem_peaks.Get(),m_mem_peaks.GetSize());
+
+    memViewLoadPeaks(r.right-r.left);
+
+    if (redraw || old.GetSize() != m_mem_peaks.GetSize() ||
+        memcmp(old.Get(),m_mem_peaks.Get(),old.GetSizeBytes()))
+      InvalidateRect(m_hwndmem,&r,FALSE);
+    return;
+  }
+
+  const int top = wdl_clamp(ListView_GetTopIndex(list),0,rows-1);
+  if (!err)
+  {
+    const int old_start = m_mem_cache_start, old_cnt = m_mem_cache_cnt;
+    memViewValue old[MEMVIEW_CACHE_SIZE];
+    memcpy(old,m_mem_cache,sizeof(old));
+
+    memViewLoadCache(top);
+
+    if (old_start != m_mem_cache_start || old_cnt != m_mem_cache_cnt ||
+        memcmp(old,m_mem_cache,m_mem_cache_cnt*sizeof(old[0]))) redraw = true;
+  }
+  else m_mem_cache_cnt = 0;
+
+  if (redraw)
+    ListView_RedrawItems(list,top,wdl_min(top + ListView_GetCountPerPage(list) + 1,rows-1));
+}
+
+void SX_Instance::memViewLoadPeaks(int width)
+{
+  m_mem_peaks.Resize(0,false);
+  if (m_mem_err || width < 1 || m_mem_rows < 1 || is_in_gfx()) return; // see memViewRefresh()
+
+  const int npeaks = wdl_min(width,m_mem_rows);
+  memViewPeak *peak = m_mem_peaks.ResizeOK(npeaks,false);
+  if (!peak) return;
+
+  int pos = 0, idx = 0;
+  double minv = HUGE_VAL, maxv = -HUGE_VAL;
+  while (pos < m_mem_rows)
+  {
+    // the range can be large, so unlock between blocks to avoid stalling the audio thread
+    const unsigned int addr = m_mem_addr + pos;
+    const int block_end = pos + wdl_min(m_mem_rows - pos, (int) (NSEEL_RAM_ITEMSPERBLOCK - addr%NSEEL_RAM_ITEMSPERBLOCK));
+
+    m_mutex.Enter();
+    const EEL_F *rd = memViewGetPtr(addr);
+    while (pos < block_end)
+    {
+      const int peak_end = (int) (((WDL_INT64)(idx+1) * m_mem_rows) / npeaks);
+      const int end = wdl_min(peak_end,block_end);
+      if (rd)
+      {
+        for (; pos < end; pos ++)
+        {
+          const double v = *rd++;
+          if (v >= -DBL_MAX && v <= DBL_MAX) // ignore inf/NaN
+          {
+            if (v < minv) minv = v;
+            if (v > maxv) maxv = v;
+          }
+        }
+      }
+      else // not allocated, reads as 0
+      {
+        if (minv > 0.0) minv = 0.0;
+        if (maxv < 0.0) maxv = 0.0;
+        pos = end;
+      }
+
+      if (pos == peak_end)
+      {
+        peak[idx].minv = minv;
+        peak[idx].maxv = maxv;
+        idx++;
+        minv = HUGE_VAL;
+        maxv = -HUGE_VAL;
+      }
+    }
+    m_mutex.Leave();
+  }
+}
+
+bool SX_Instance::memViewGetGraphRect(RECT *r) const
+{
+  HWND list = GetDlgItem(m_hwndmem,IDC_MEM_LIST);
+  if (!list) return false;
+  GetWindowRect(list,r);
+  ScreenToClient(m_hwndmem,(LPPOINT)r);
+  ScreenToClient(m_hwndmem,((LPPOINT)r)+1);
+  if (r->bottom < r->top)
+  {
+    const int t = r->top;
+    r->top = r->bottom;
+    r->bottom = t;
+  }
+  return r->right > r->left && r->bottom > r->top;
+}
+
+void SX_Instance::memViewUpdateMode()
+{
+  ShowWindow(GetDlgItem(m_hwndmem,IDC_MEM_LIST),m_mem_graph ? SW_HIDE : SW_SHOWNA);
+  EnableWindow(GetDlgItem(m_hwndmem,IDC_MEM_HEX),!m_mem_graph);
+  m_mem_cache_cnt = 0;
+  m_mem_peaks.Resize(0,false);
+  memViewRefresh();
+  InvalidateRect(m_hwndmem,NULL,TRUE);
+}
+
+void SX_Instance::memViewDrawGraph(HDC hdc, const RECT *r)
+{
+  // same colors and font as the code editor
+  const COLORREF bg = m_editor_curses.colortab[0][1];
+  const COLORREF fg = m_editor_curses.colortab[0][0];
+  const COLORREF line = m_editor_curses.colortab[WDL_CursesEditor::SYNTAX_KEYWORD][0];
+
+  HBRUSH br = CreateSolidBrush(bg);
+  FillRect(hdc,r,br);
+  DeleteObject(br);
+
+  HGDIOBJ oldfont = m_editor_curses.mOurFont ? SelectObject(hdc,m_editor_curses.mOurFont) : NULL;
+  SetBkMode(hdc,TRANSPARENT);
+  SetTextColor(hdc,fg);
+
+  const int fonth = wdl_max(m_editor_curses.m_font_h,1);
+  RECT tr = { r->left + 4, r->top + 2, r->right - 4, r->top + 2 + fonth };
+
+  const memViewPeak *peaks = m_mem_peaks.Get();
+  const int npeaks = m_mem_peaks.GetSize();
+  double minv = HUGE_VAL, maxv = -HUGE_VAL;
+  int x;
+  for (x = 0; x < npeaks; x ++)
+  {
+    if (peaks[x].minv < minv) minv = peaks[x].minv;
+    if (peaks[x].maxv > maxv) maxv = peaks[x].maxv;
+  }
+
+  char buf[1024];
+  if (m_mem_err)
+  {
+    snprintf(buf,sizeof(buf),"%s%s%s",m_mem_errname.Get(),m_mem_errname.GetLength() ? ": " : "",m_mem_err);
+    DrawTextUTF8(hdc,buf,-1,&tr,DT_SINGLELINE|DT_NOPREFIX|DT_TOP|DT_LEFT);
+  }
+  else if (npeaks > 0 && minv > maxv)
+  {
+    DrawTextUTF8(hdc,__LOCALIZE("no finite values","jsfx_ide"),-1,&tr,DT_SINGLELINE|DT_NOPREFIX|DT_TOP|DT_LEFT);
+  }
+  else if (npeaks > 0)
+  {
+    snprintf(buf,sizeof(buf),"%.10g",maxv);
+    DrawTextUTF8(hdc,buf,-1,&tr,DT_SINGLELINE|DT_NOPREFIX|DT_TOP|DT_LEFT);
+    tr.bottom = r->bottom - 2;
+    tr.top = tr.bottom - fonth;
+    snprintf(buf,sizeof(buf),"%.10g",minv);
+    DrawTextUTF8(hdc,buf,-1,&tr,DT_SINGLELINE|DT_NOPREFIX|DT_TOP|DT_LEFT);
+
+    // graph goes between the labels
+    const int left = r->left + 2, w = wdl_max(r->right - 2 - left,1);
+    const int top = r->top + fonth + 4, h = r->bottom - fonth - 4 - top;
+    if (h > 1)
+    {
+      // halved so that the range can't overflow
+      const double range = maxv*0.5 - minv*0.5;
+      #define YPOS(v) (range > 0.0 ? top + (int) ((maxv*0.5 - (v)*0.5) / range * (h-1) + 0.5) : top + h/2)
+
+      if (minv < 0.0 && maxv > 0.0)
+      {
+        const int y = YPOS(0.0);
+        HPEN pen = CreatePen(PS_SOLID,0,((bg&0xfefefe)>>1) + ((fg&0xfefefe)>>1));
+        HGDIOBJ oldpen = SelectObject(hdc,pen);
+        MoveToEx(hdc,left,y,NULL);
+        LineTo(hdc,left+w,y);
+        SelectObject(hdc,oldpen);
+        DeleteObject(pen);
+      }
+
+      HPEN pen = CreatePen(PS_SOLID,0,line);
+      HGDIOBJ oldpen = SelectObject(hdc,pen);
+      bool connect = false;
+      for (x = 0; x < npeaks; x ++)
+      {
+        if (peaks[x].minv > peaks[x].maxv)
+        {
+          connect = false;
+          continue;
+        }
+        const int xpos = left + (npeaks > 1 ? (int) ((WDL_INT64)x * (w-1) / (npeaks-1)) : 0);
+        const int y1 = YPOS(peaks[x].maxv), y2 = YPOS(peaks[x].minv);
+        if (connect) LineTo(hdc,xpos,y1);
+        else MoveToEx(hdc,xpos,y1,NULL);
+
+        if (y2 != y1) LineTo(hdc,xpos,y2);
+        else if (npeaks == 1) LineTo(hdc,left+w,y1);
+        else if (!connect) // make sure isolated values are visible
+        {
+          LineTo(hdc,xpos+1,y1);
+          MoveToEx(hdc,xpos,y1,NULL);
+        }
+        connect = true;
+      }
+      SelectObject(hdc,oldpen);
+      DeleteObject(pen);
+      #undef YPOS
+    }
+  }
+
+  if (oldfont) SelectObject(hdc,oldfont);
+}
+
+void SX_Instance::memViewLoadCache(int row)
+{
+  m_mem_cache_cnt = 0;
+  if (m_mem_err || row < 0 || row >= m_mem_rows || is_in_gfx()) return; // see memViewRefresh()
+
+  m_mem_cache_start = wdl_max(row - MEMVIEW_CACHE_SIZE/4,0);
+  const int cnt = wdl_min(m_mem_rows - m_mem_cache_start,(int)MEMVIEW_CACHE_SIZE);
+  memset(m_mem_cache,0,sizeof(m_mem_cache));
+
+  m_mutex.Enter();
+  const EEL_F *rd = NULL;
+  for (int x = 0; x < cnt; x ++)
+  {
+    const unsigned int addr = m_mem_addr + m_mem_cache_start + x;
+    if (!x || !(addr % NSEEL_RAM_ITEMSPERBLOCK)) rd = memViewGetPtr(addr);
+    if (rd)
+    {
+      m_mem_cache[x].v = *rd++;
+      m_mem_cache[x].allocated = 1;
+    }
+  }
+  m_mutex.Leave();
+  m_mem_cache_cnt = cnt;
+}
+
+static void memViewFormatValue(double v, bool hex, char *buf, int bufsz)
+{
+  const double a = fabs(v);
+  if (hex && a < 9007199254740992.0 && a == floor(a)) // non-integers and anything over 2^53 stay decimal
+  {
+    const char *sign = v < 0.0 ? "-" : "";
+    const unsigned int hi = (unsigned int) (a / 4294967296.0);
+    const unsigned int lo = (unsigned int) (a - hi * 4294967296.0);
+    if (hi) snprintf(buf,bufsz,"%s0x%X%08X",sign,hi,lo);
+    else snprintf(buf,bufsz,"%s0x%02X",sign,lo);
+    return;
+  }
+  snprintf(buf,bufsz,"%.14f",v);
+  WDL_remove_trailing_decimal_zeros(buf,0);
+}
+
+void SX_Instance::memViewGetText(int row, int col, char *buf, int bufsz)
+{
+  buf[0]=0;
+  if (row < 0 || row >= m_mem_rows) return;
+
+  if (m_mem_err)
+  {
+    if (!row && col < 2) lstrcpyn_safe(buf,col ? m_mem_err : m_mem_errname.Get(),bufsz);
+    return;
+  }
+
+  switch (col)
+  {
+    case 0:
+      if (m_mem_gmem) snprintf(buf,bufsz,"gmem[%s%s%d]",m_mem_name.Get(),m_mem_name.GetLength() ? "+" : "",row);
+      else snprintf(buf,bufsz,"%s[%d]",m_mem_name.Get(),row);
+    break;
+    case 1:
+      if (row < m_mem_cache_start || row >= m_mem_cache_start + m_mem_cache_cnt) memViewLoadCache(row);
+      if (row >= m_mem_cache_start && row < m_mem_cache_start + m_mem_cache_cnt)
+      {
+        const memViewValue *val = m_mem_cache + row - m_mem_cache_start;
+        if (val->allocated) memViewFormatValue(val->v,m_mem_hex,buf,bufsz);
+        else lstrcpyn_safe(buf,"<0>",bufsz); // never written to, same as in peek_get_token_info()
+      }
+    break;
+    case 2:
+      snprintf(buf,bufsz,"%d",m_mem_addr + row);
+    break;
+  }
+}
+
+static void replUpdateLog(HWND hwndDlg, const char *log)
+{
+  SetDlgItemText(hwndDlg,IDC_REPL_LOG,log);
+#ifdef _WIN32
+  SendDlgItemMessage(hwndDlg,IDC_REPL_LOG,WM_VSCROLL,SB_BOTTOM,0);
+#else
+  SendDlgItemMessage(hwndDlg,IDC_REPL_LOG,EM_SCROLL,SB_BOTTOM,0);
+#endif
+}
+
+void SX_Instance::replSubmit()
+{
+  char buf[4096];
+  buf[0]=0;
+  GetDlgItemText(m_hwndrepl,IDC_REPL_INPUT,buf,sizeof(buf));
+
+#ifdef __APPLE__
+  // the system can replace " with typographic quotes as the user types
+  {
+    const char *rd = buf;
+    char *wr = buf;
+    while (*rd)
+    {
+      if (!strncmp(rd,"\xE2\x80\x9C",3) || !strncmp(rd,"\xE2\x80\x9D",3)) { *wr++ = '"'; rd += 3; }
+      else *wr++ = *rd++;
+    }
+    *wr = 0;
+  }
+#endif
+
+  const char *p = buf;
+  while (*p == ' ' || *p == '\t') p++;
+  if (!*p) return;
+
+  const char *last = m_repl_history.Get(m_repl_history.GetSize()-1);
+  if (!last || strcmp(last,buf)) m_repl_history.Add(strdup(buf));
+  if (m_repl_history.GetSize() > REPL_MAX_HISTORY) m_repl_history.Delete(0,true,free);
+  m_repl_history_pos = m_repl_history.GetSize();
+
+  WDL_FastString res;
+  const bool ok = replEval(buf,&res);
+
+#ifdef _WIN32
+  #define REPL_NEWLINE "\r\n"
+#else
+  #define REPL_NEWLINE "\n"
+#endif
+  if (m_repl_log.GetLength()) m_repl_log.Append(REPL_NEWLINE);
+  m_repl_log.Append("> ");
+  m_repl_log.Append(buf);
+  if (res.GetLength())
+  {
+    m_repl_log.Append(REPL_NEWLINE);
+    if (!ok) m_repl_log.Append("! ");
+    m_repl_log.Append(res.Get());
+  }
+#undef REPL_NEWLINE
+
+  if (m_repl_log.GetLength() > REPL_MAX_LOG)
+  {
+    // remove oldest lines
+    const char *nl = strchr(m_repl_log.Get() + m_repl_log.GetLength() - REPL_MAX_LOG*3/4,'\n');
+    if (nl) m_repl_log.DeleteSub(0,(int) (nl+1-m_repl_log.Get()));
+  }
+
+  SetDlgItemText(m_hwndrepl,IDC_REPL_INPUT,"");
+  replUpdateLog(m_hwndrepl,m_repl_log.Get());
+
+  if (m_hwndwatch) SendMessage(m_hwndwatch,WM_COMMAND,IDC_BUTTON1,0); // show any changes immediately
+}
+
+bool SX_Instance::replOnKey(WPARAM vk)
+{
+  if (!m_hwndrepl) return false;
+  switch (vk)
+  {
+    case VK_RETURN:
+      replSubmit();
+    return true;
+    case VK_UP:
+    case VK_DOWN:
+      {
+        const int pos = m_repl_history_pos + (vk == VK_UP ? -1 : 1);
+        if (pos >= 0 && pos <= m_repl_history.GetSize())
+        {
+          m_repl_history_pos = pos;
+          const char *str = m_repl_history.Get(pos);
+          if (!str) str = "";
+          SetDlgItemText(m_hwndrepl,IDC_REPL_INPUT,str);
+          const int len = (int)strlen(str);
+          SendDlgItemMessage(m_hwndrepl,IDC_REPL_INPUT,EM_SETSEL,len,len);
+        }
+      }
+    return true;
+  }
+  return false;
+}
+
+#ifdef __APPLE__
+// calls a method which takes a NSString, if obj supports it
+static void setCocoaString(void *obj, const char *method, const char *text)
+{
+  typedef signed char (*respondsFunc)(void *, SEL, SEL);
+  typedef void (*setFunc)(void *, SEL, const void *);
+  const SEL sel = sel_registerName(method);
+  if (!obj || !((respondsFunc)objc_msgSend)(obj,sel_registerName("respondsToSelector:"),sel)) return;
+
+  CFStringRef str = CFStringCreateWithCString(NULL,text,kCFStringEncodingUTF8);
+  if (!str) return;
+  ((setFunc)objc_msgSend)(obj,sel,str);
+  CFRelease(str);
+}
+#endif
+
+// text displayed while an edit control is empty. does nothing on Linux, SWELL doesn't support it there
+static void setPlaceholderText(HWND hwnd, const char *text)
+{
+  if (!hwnd) return;
+#ifdef _WIN32
+  #ifndef EM_SETCUEBANNER
+  #define EM_SETCUEBANNER 0x1501
+  #endif
+  WCHAR buf[256];
+  if (MultiByteToWideChar(CP_UTF8,0,text,-1,buf,sizeof(buf)/sizeof(buf[0])))
+    SendMessageW(hwnd,EM_SETCUEBANNER,TRUE,(LPARAM)buf);
+#elif defined(__APPLE__)
+  setCocoaString(hwnd,"setPlaceholderString:",text); // single line edit controls are NSTextFields
+#endif
+}
+
+struct controlTooltip { int id; const char *text; };
+
+// does nothing on Linux, SWELL doesn't support it there
+static void setTooltips(HWND hwndDlg, const controlTooltip *list, int n)
+{
+#ifdef _WIN32
+  // owned by the dialog, destroyed with it
+  HWND tt = CreateWindowEx(WS_EX_TOPMOST,TOOLTIPS_CLASS,NULL,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,
+                           CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,hwndDlg,NULL,g_hInst,NULL);
+  if (!tt) return;
+  SendMessage(tt,TTM_SETMAXTIPWIDTH,0,300); // allow wrapping
+#endif
+  for (int x = 0; x < n; x ++)
+  {
+    HWND h = GetDlgItem(hwndDlg,list[x].id);
+    if (!h) continue;
+#ifdef _WIN32
+    WCHAR buf[512];
+    if (!MultiByteToWideChar(CP_UTF8,0,list[x].text,-1,buf,sizeof(buf)/sizeof(buf[0]))) continue;
+    TOOLINFOW ti;
+    memset(&ti,0,sizeof(ti));
+    ti.cbSize = TTTOOLINFOW_V1_SIZE; // works with any version of comctl32
+    ti.uFlags = TTF_IDISHWND|TTF_SUBCLASS;
+    ti.hwnd = hwndDlg;
+    ti.uId = (UINT_PTR)h;
+    ti.lpszText = buf;
+    SendMessage(tt,TTM_ADDTOOLW,0,(LPARAM)&ti);
+#elif defined(__APPLE__)
+    setCocoaString(h,"setToolTip:",list[x].text);
+#endif
+  }
+}
+
+static void initListColumnFit(HWND list)
+{
+#ifdef __APPLE__
+  // by default the last column is resized with the list, which would interfere with ListColumnFit
+  if (list) ((void (*)(void *, SEL, unsigned long))objc_msgSend)(list,sel_registerName("setColumnAutoresizingStyle:"),0);
+#endif
+}
+
+void SX_Instance::ListColumnFit::fit(HWND list, const int *minw, int ncols)
+{
+  if (!list || WDL_NOT_NORMALLY(ncols > MAX_COLS)) return;
+
+  RECT r;
+  GetWindowRect(list,&r);
+  // always leave room for the scrollbar, so that columns don't move when it appears
+  int avail = r.right - r.left - GetSystemMetrics(SM_CXVSCROLL) - 4;
+
+  int x, cur[MAX_COLS];
+  bool changed = false;
+  for (x = 0; x < ncols; x ++)
+  {
+    cur[x] = ListView_GetColumnWidth(list,x);
+    if (cur[x] != last[x]) changed = true;
+  }
+  // only use the current widths if the user changed them, otherwise rounding and minimum widths would alter the proportions
+  if (changed) memcpy(weight,cur,sizeof(weight[0])*ncols);
+
+  int total = 0;
+  for (x = 0; x < ncols; x ++)
+  {
+#ifdef __APPLE__
+    avail -= 3; // SWELL's intercellSpacing
+#endif
+    if (minw[x]) total += weight[x];
+    else avail -= cur[x];
+  }
+
+  int pos = 0;
+  for (x = 0; x < ncols; x ++)
+  {
+    int w = cur[x];
+    if (minw[x] && total > 0)
+    {
+      const int start = (int) (avail * (double)pos / total);
+      pos += weight[x];
+      w = (int) (avail * (double)pos / total) - start;
+      const int m = wdl_min(minw[x],weight[x]);
+      if (w < m) w = m;
+      if (w < 1) w = 1;
+      if (w != cur[x]) ListView_SetColumnWidth(list,x,w);
+    }
+    last[x] = w;
+  }
+}
+
+struct flowItem
+{
+  int id;
+  bool stretch; // buttons are widened to fill their row, checkboxes and radio buttons are only spread if there are no buttons
+};
+
+// places controls from left to right, using as many rows as needed. they must be anchored to the top right, coordinates are
+// in sizer units and relative to the original size. returns the top of the last row
+static int flowControls(WDL_WndSizer *sizer, const flowItem *items, int n, int left, int right, int top,
+                        int row_h, int row_pitch, int gap)
+{
+  const int avail = wdl_max(right-left,0);
+  int x = 0;
+  for (;;)
+  {
+    int used = 0, nstretch = 0, end = x;
+    for (; end < n; end ++)
+    {
+      const WDL_WndSizer__rec *rec = sizer->get_item(items[end].id);
+      if (!rec) continue;
+      int w = rec->real_orig.right - rec->real_orig.left;
+      // checkboxes have some blank space at their right already
+      if (end > x && (items[end].stretch || items[end-1].stretch)) w += gap;
+      if (end > x && used + w > avail) break;
+      used += w;
+      if (items[end].stretch) nstretch ++;
+    }
+
+    const int extra = avail - used; // negative if a single control doesn't fit
+    const int cnt = nstretch ? nstretch : end - x;
+    int pos = left, idx = 0;
+    for (int i = x; i < end; i ++)
+    {
+      WDL_WndSizer__rec *rec = sizer->get_item(items[i].id);
+      if (!rec) continue;
+      int w = rec->real_orig.right - rec->real_orig.left;
+      const int h = rec->real_orig.bottom - rec->real_orig.top;
+      if (i > x && (items[i].stretch || items[i-1].stretch)) pos += gap;
+      if (!nstretch || items[i].stretch)
+      {
+        w += extra*(idx+1)/cnt - extra*idx/cnt;
+        idx ++;
+      }
+      rec->orig.left = pos;
+      rec->orig.right = pos + wdl_max(w,0);
+      rec->orig.top = top + (row_h - h)/2;
+      rec->orig.bottom = rec->orig.top + h;
+      pos += w;
+    }
+
+    x = end;
+    if (x >= n) return top;
+    top += row_pitch;
+  }
+}
+
+// moves the checkboxes to their own row if there isn't enough room for them at the right of the edit controls
+static void memViewUpdateLayout(HWND hwndDlg, WDL_WndSizer *sizer)
+{
+  WDL_WndSizer__rec *start = sizer->get_item(IDC_MEM_START);
+  WDL_WndSizer__rec *length = sizer->get_item(IDC_MEM_LENGTH);
+  WDL_WndSizer__rec *list = sizer->get_item(IDC_MEM_LIST);
+  if (!start || !length || !list) return;
+
+  RECT r;
+  GetClientRect(hwndDlg,&r);
+  const int orig_w = sizer->get_orig_rect().right, w = sizer->dpi_to_sizer(r.right);
+  const int length_w = length->real_orig.right - length->real_orig.left;
+  const bool narrow = length_w + w - orig_w < length_w/2;
+
+  static const flowItem checks[] = { { IDC_MEM_GMEM, false }, { IDC_MEM_HEX, false }, { IDC_MEM_GRAPH, false } };
+  const int nchecks = (int) (sizeof(checks)/sizeof(checks[0]));
+  start->orig = start->real_orig;
+  length->orig = length->real_orig;
+  list->orig = list->real_orig;
+  if (narrow)
+  {
+    const int pitch = length->real_orig.top - start->real_orig.top;
+    const int h = length->real_orig.bottom - length->real_orig.top;
+    start->orig.right = length->orig.right = orig_w;
+    const int last = flowControls(sizer,checks,nchecks,orig_w - w,orig_w,length->real_orig.top + pitch,h,pitch,0);
+    list->orig.top += last - length->real_orig.top;
+  }
+  else
+  {
+    for (int x = 0; x < nchecks; x ++)
+    {
+      WDL_WndSizer__rec *rec = sizer->get_item(checks[x].id);
+      if (rec) rec->orig = rec->real_orig;
+    }
+  }
+}
+
+static const int s_mem_col_min[] = { 40, 40, 0 }; // name, value, address
+
+WDL_DLGRET SX_Instance::MemViewDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+  switch (uMsg)
+  {
+    case WM_INITDIALOG:
+      {
+        m_memresize.init(hwndDlg);
+        m_memresize.init_item(IDC_MEM_START,0,0,1,0);
+        m_memresize.init_item(IDC_MEM_LENGTH,0,0,1,0);
+        m_memresize.init_item(IDC_MEM_GMEM,1,0,1,0);
+        m_memresize.init_item(IDC_MEM_HEX,1,0,1,0);
+        m_memresize.init_item(IDC_MEM_GRAPH,1,0,1,0);
+        m_memresize.init_item(IDC_MEM_LIST,0,0,1,1);
+
+        int wids[]={ 100,110,50 };
+        if (get_ini_file)
+        {
+          wids[0]=GetPrivateProfileInt("jsfx","watch_mem_c1",wids[0],get_ini_file());
+          wids[1]=GetPrivateProfileInt("jsfx","watch_mem_c2",wids[1],get_ini_file());
+          wids[2]=GetPrivateProfileInt("jsfx","watch_mem_c3",wids[2],get_ini_file());
+          m_mem_hex = GetPrivateProfileInt("jsfx","watch_mem_hex",0,get_ini_file()) > 0;
+          m_mem_graph = GetPrivateProfileInt("jsfx","watch_mem_graph",0,get_ini_file()) > 0;
+        }
+
+        HWND list = GetDlgItem(hwndDlg,IDC_MEM_LIST);
+        WDL_UTF8_HookListView(list);
+        initListColumnFit(list);
+        ListView_SetExtendedListViewStyleEx(list, LVS_EX_FULLROWSELECT, LVS_EX_FULLROWSELECT);
+        {
+          LVCOLUMN lvc={LVCF_TEXT|LVCF_WIDTH,0,wids[0],(char*)__LOCALIZE("Name","jsfx_ide")};
+          ListView_InsertColumn(list,0,&lvc);
+        }
+        {
+          LVCOLUMN lvc={LVCF_TEXT|LVCF_WIDTH,0,wids[1],(char*)__LOCALIZE("Value","jsfx_ide")};
+          ListView_InsertColumn(list,1,&lvc);
+        }
+        {
+          LVCOLUMN lvc={LVCF_TEXT|LVCF_WIDTH,0,wids[2],(char*)__LOCALIZE("Address","jsfx_ide")};
+          ListView_InsertColumn(list,2,&lvc);
+        }
+
+        setPlaceholderText(GetDlgItem(hwndDlg,IDC_MEM_START),__LOCALIZE("Address, e.g. buf+16","jsfx_ide"));
+        setPlaceholderText(GetDlgItem(hwndDlg,IDC_MEM_LENGTH),__LOCALIZE("Values","jsfx_ide"));
+        SetDlgItemText(hwndDlg,IDC_MEM_START,m_mem_expr[0].Get());
+        SetDlgItemText(hwndDlg,IDC_MEM_LENGTH,m_mem_expr[1].Get());
+        CheckDlgButton(hwndDlg,IDC_MEM_GMEM,m_mem_gmem ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hwndDlg,IDC_MEM_HEX,m_mem_hex ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hwndDlg,IDC_MEM_GRAPH,m_mem_graph ? BST_CHECKED : BST_UNCHECKED);
+
+        m_mem_rows = 0; // the list is new, have memViewRefresh() set its item count
+        m_hwndmem = hwndDlg; // set last, the above can send EN_CHANGE which would overwrite m_mem_expr
+        memViewUpdateMode();
+      }
+    return 0;
+    case WM_SIZE:
+      if (wParam != SIZE_MINIMIZED)
+      {
+        memViewUpdateLayout(hwndDlg,&m_memresize);
+        m_memresize.onResize();
+        // there are no columns yet if called by WM_INITDIALOG
+        if (m_hwndmem) m_mem_colfit.fit(GetDlgItem(hwndDlg,IDC_MEM_LIST),s_mem_col_min,3);
+        if (m_mem_graph && m_hwndmem)
+        {
+          memViewRefresh(); // the number of peaks depends on the width
+          InvalidateRect(hwndDlg,NULL,TRUE);
+        }
+      }
+    return 0;
+    case WM_PAINT:
+      if (m_mem_graph)
+      {
+        RECT r;
+        PAINTSTRUCT ps;
+        if (BeginPaint(hwndDlg,&ps))
+        {
+          if (memViewGetGraphRect(&r))
+          {
+#ifdef _WIN32
+            // avoid flicker, SWELL is already double-buffered
+            const int w = r.right-r.left, h = r.bottom-r.top;
+            HDC memdc = CreateCompatibleDC(ps.hdc);
+            HBITMAP bm = CreateCompatibleBitmap(ps.hdc,w,h);
+            HGDIOBJ oldbm = SelectObject(memdc,bm);
+            const RECT r2 = { 0, 0, w, h };
+            memViewDrawGraph(memdc,&r2);
+            BitBlt(ps.hdc,r.left,r.top,w,h,memdc,0,0,SRCCOPY);
+            SelectObject(memdc,oldbm);
+            DeleteObject(bm);
+            DeleteDC(memdc);
+#else
+            memViewDrawGraph(ps.hdc,&r);
+#endif
+          }
+          EndPaint(hwndDlg,&ps);
+        }
+        return 1;
+      }
+    return 0;
+    case WM_COMMAND:
+      switch (LOWORD(wParam))
+      {
+        case IDC_MEM_START:
+        case IDC_MEM_LENGTH:
+          if (HIWORD(wParam) == EN_CHANGE) memViewRefresh();
+        break;
+        case IDC_MEM_GMEM:
+          m_mem_gmem = IsDlgButtonChecked(hwndDlg,IDC_MEM_GMEM) != 0;
+          memViewUpdateMode();
+        break;
+        case IDC_MEM_HEX:
+          m_mem_hex = IsDlgButtonChecked(hwndDlg,IDC_MEM_HEX) != 0;
+          if (get_ini_file) WritePrivateProfileString("jsfx","watch_mem_hex",m_mem_hex ? "1" : "0",get_ini_file());
+          memViewUpdateMode();
+        break;
+        case IDC_MEM_GRAPH:
+          m_mem_graph = IsDlgButtonChecked(hwndDlg,IDC_MEM_GRAPH) != 0;
+          if (get_ini_file) WritePrivateProfileString("jsfx","watch_mem_graph",m_mem_graph ? "1" : "0",get_ini_file());
+          memViewUpdateMode();
+        break;
+      }
+    return 0;
+    case WM_NOTIFY:
+      {
+        const NMHDR *hdr = (const NMHDR *)lParam;
+        if (hdr->idFrom == IDC_MEM_LIST && hdr->code == LVN_GETDISPINFO)
+        {
+          LVITEM *item = &((NMLVDISPINFO *)lParam)->item;
+          if ((item->mask & LVIF_TEXT) && item->pszText && item->cchTextMax > 0)
+            memViewGetText(item->iItem,item->iSubItem,item->pszText,item->cchTextMax);
+        }
+      }
+    return 0;
+    case WM_DESTROY:
+      if (get_ini_file)
+      {
+        HWND list = GetDlgItem(hwndDlg,IDC_MEM_LIST);
+        for (int x = 0; list && x < 3; x ++)
+        {
+          char key[64], buf[64];
+          snprintf(key,sizeof(key),"watch_mem_c%d",x+1);
+          snprintf(buf,sizeof(buf),"%d",ListView_GetColumnWidth(list,x));
+          WritePrivateProfileString("jsfx",key,buf,get_ini_file());
+        }
+      }
+      m_memresize.init(NULL);
+      m_hwndmem = NULL;
+    return 0;
+  }
+  return 0;
+}
+
+WDL_DLGRET SX_Instance::ReplDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+  switch (uMsg)
+  {
+    case WM_INITDIALOG:
+      {
+        m_replresize.init(hwndDlg);
+        m_replresize.init_item(IDC_REPL_LOG,0,0,1,1);
+        m_replresize.init_item(IDC_REPL_PROMPT,0,1,0,1);
+        m_replresize.init_item(IDC_REPL_INPUT,0,1,1,1);
+        setPlaceholderText(GetDlgItem(hwndDlg,IDC_REPL_INPUT),__LOCALIZE("Run code, e.g. slider1 = 0.5","jsfx_ide"));
+
+#ifdef _WIN32
+        s_repl_input_oldproc = (WNDPROC)SetWindowLongPtr(GetDlgItem(hwndDlg,IDC_REPL_INPUT),GWLP_WNDPROC,(LONG_PTR)replInputProc);
+#endif
+        m_repl_history_pos = m_repl_history.GetSize();
+        replUpdateLog(hwndDlg,m_repl_log.Get());
+        m_hwndrepl = hwndDlg;
+      }
+    return 0;
+    case WM_SIZE:
+      if (wParam != SIZE_MINIMIZED) m_replresize.onResize();
+    return 0;
+    case WM_DESTROY:
+      m_replresize.init(NULL);
+      m_hwndrepl = NULL;
+    return 0;
+  }
+  return 0;
+}
+
+void SX_Instance::watchSetMode(int mode)
+{
+  if (mode != WATCH_MODE_MEM || !m_hwndmem) mode = WATCH_MODE_VARS;
+  m_watch_mode = mode;
+
+  CheckDlgButton(m_hwndwatch,IDC_WATCH_MODE_VARS,mode == WATCH_MODE_VARS ? BST_CHECKED : BST_UNCHECKED);
+  CheckDlgButton(m_hwndwatch,IDC_WATCH_MODE_MEM,mode == WATCH_MODE_MEM ? BST_CHECKED : BST_UNCHECKED);
+
+  // they overlap, so hide the previous one before showing the other
+  HWND views[] = {
+    GetDlgItem(m_hwndwatch,IDC_LIST1), GetDlgItem(m_hwndwatch,IDC_WATCH_FILTER),
+    GetDlgItem(m_hwndwatch,IDC_WATCH_ADD),
+    m_hwndmem
+  };
+  static const int modes[] = {
+    WATCH_MODE_VARS, WATCH_MODE_VARS,
+    WATCH_MODE_VARS,
+    WATCH_MODE_MEM
+  };
+  size_t x;
+  for (x = 0; x < sizeof(views)/sizeof(views[0]); x ++)
+    if (views[x] && modes[x] != mode) ShowWindow(views[x],SW_HIDE);
+  for (x = 0; x < sizeof(views)/sizeof(views[0]); x ++)
+    if (views[x] && modes[x] == mode) ShowWindow(views[x],SW_SHOWNA);
+
+  SendMessage(m_hwndwatch,WM_COMMAND,IDC_BUTTON1,0); // the hidden view isn't kept up to date
+}
+
+void SX_Instance::watchTogglePin(int row)
+{
+  if (row < 0) return;
+  const char *pin = m_watch_cache.Get(row*NUM_WATCHLIST_COLS);
+  const char *name = m_watch_cache.Get(row*NUM_WATCHLIST_COLS+1);
+  if (!pin || !name) return; // header, separator or stats
+
+  if (row < m_watch_exprs.GetSize()) m_watch_exprs.Delete(row,true);
+  else if (m_watch_pins.Exists(name)) m_watch_pins.Delete(name);
+  else m_watch_pins.Insert(name,true);
+
+  // update the list without reading new values
+  SendMessage(m_hwndwatch,WM_COMMAND,IDC_BUTTON1,(LPARAM)GetDlgItem(m_hwndwatch,IDC_WATCH_FILTER));
+}
+
+void SX_Instance::watchUpdateExprs()
+{
+  if (!m_watch_exprs.GetSize() || is_in_gfx()) return; // see memViewRefresh()
+
+  m_mutex.Enter();
+  IdeExpr expr(this);
+  for (int x = 0; x < m_watch_exprs.GetSize(); x ++)
+  {
+    watchExpr *w = m_watch_exprs.Get(x);
+    double v = 0.0;
+    if (!m_vm) w->value.Set(__LOCALIZE("effect not loaded","jsfx_ide"));
+    else if (expr.eval(w->expr.Get(),&v))
+    {
+      char buf[512];
+      memViewFormatValue(v,false,buf,sizeof(buf));
+      w->value.Set(buf);
+    }
+    else w->value.SetFormatted(1024,"%s: %s",expr.getErr(),expr.getErrName());
+  }
+  m_mutex.Leave();
+}
+
+void SX_Instance::watchAddFromFilter()
+{
+  char buf[512], *p = buf;
+  buf[0]=0;
+  GetDlgItemText(m_hwndwatch,IDC_WATCH_FILTER,buf,sizeof(buf));
+  while (*p == ' ' || *p == '\t') p++;
+  int l = (int)strlen(p);
+  while (l > 0 && (p[l-1] == ' ' || p[l-1] == '\t')) p[--l]=0;
+  if (!l) return;
+
+  int x;
+  bool done = false;
+  for (x = 0; x < m_watchlist.GetSize() && !done; x ++)
+  {
+    const watchNameValue *w = m_watchlist.Get(x);
+    if (w->isreg != WATCH_ISREG_STRINGINDEX && !stricmp(w->name,p)) // string indices look like numbers
+    {
+      if (!m_watch_pins.Exists(w->name)) m_watch_pins.Insert(w->name,true);
+      done = true;
+    }
+  }
+  for (x = 0; x < m_watch_exprs.GetSize() && !done; x ++)
+    done = !stricmp(m_watch_exprs.Get(x)->expr.Get(),p);
+
+  if (!done)
+  {
+    if (m_vm && !is_in_gfx()) // see memViewRefresh()
+    {
+      IdeExpr expr(this);
+      double v;
+      m_mutex.Enter();
+      const bool ok = expr.eval(p,&v) || expr.isUnknownVar();
+      m_mutex.Leave();
+      if (!ok)
+      {
+        // leave the filter as is, so that it can be fixed
+        WDL_FastString msg;
+        msg.SetFormatted(1024,"%s: %s",expr.getErr(),expr.getErrName());
+        MessageBox(m_hwndwatch,msg.Get(),__LOCALIZE("Watch expression","jsfx_ide"),MB_OK);
+        return;
+      }
+    }
+    watchExpr *w = new watchExpr;
+    w->expr.Set(p);
+    m_watch_exprs.Add(w);
+    watchUpdateExprs();
+  }
+
+  SetDlgItemText(m_hwndwatch,IDC_WATCH_FILTER,"");
+  // update the list without reading new values
+  SendMessage(m_hwndwatch,WM_COMMAND,IDC_BUTTON1,(LPARAM)GetDlgItem(m_hwndwatch,IDC_WATCH_FILTER));
+}
+
+bool SX_Instance::watchGetReplRect(RECT *r) const
+{
+  if (!m_hwndrepl || !m_hwndwatch) return false;
+  GetWindowRect(m_hwndrepl,r);
+  ScreenToClient(m_hwndwatch,(LPPOINT)r);
+  ScreenToClient(m_hwndwatch,((LPPOINT)r)+1);
+  if (r->bottom < r->top)
+  {
+    const int t = r->top;
+    r->top = r->bottom;
+    r->bottom = t;
+  }
+  return true;
+}
+
+// blank space at the right and bottom of the side panel, in sizer units
+static int watchGetMargin(const WDL_WndSizer *sizer)
+{
+  const WDL_WndSizer__rec *list = sizer->get_item(IDC_LIST1);
+  return list ? wdl_max(sizer->get_orig_rect().right - list->real_orig.right,0) : 0;
+}
+
+// the narrowest the side panel can be without cutting any of its controls, in sizer units
+static int watchGetMinWidth(const WDL_WndSizer *sizer)
+{
+  const WDL_WndSizer__rec *l = sizer->get_item(IDC_CHECK2), *r = sizer->get_item(IDC_AUTORELOAD);
+  return l && r ? r->real_orig.right - l->real_orig.left : 80;
+}
+
+void SX_Instance::watchOnResize()
+{
+  m_watchresize.onResize(); // the memory view fits its own list
+  static const int watch_min[NUM_WATCHLIST_COLS] = { 0, 40, 40, 0 };
+  m_watch_colfit.fit(GetDlgItem(m_hwndwatch,IDC_LIST1),watch_min,NUM_WATCHLIST_COLS);
+}
+
+void SX_Instance::watchUpdateLayout()
+{
+  WDL_WndSizer__rec *list = m_watchresize.get_item(IDC_LIST1);
+  WDL_WndSizer__rec *filter = m_watchresize.get_item(IDC_WATCH_FILTER);
+  WDL_WndSizer__rec *repl = m_watchresize.get_itembywnd(m_hwndrepl);
+  WDL_WndSizer__rec *mem = m_watchresize.get_itembywnd(m_hwndmem);
+  if (!list || !filter || !repl) return;
+
+  // controls above the list
+  const WDL_WndSizer__rec *btn = m_watchresize.get_item(IDC_BUTTON2);
+  const WDL_WndSizer__rec *refresh = m_watchresize.get_item(IDC_BUTTON1);
+  const WDL_WndSizer__rec *autorefresh = m_watchresize.get_item(IDC_CHECK2);
+  const WDL_WndSizer__rec *mode = m_watchresize.get_item(IDC_WATCH_MODE_VARS);
+  if (btn && refresh && autorefresh && mode)
+  {
+    static const flowItem controls[] = {
+      { IDC_BUTTON2, true }, { IDC_BUTTON3, true }, { IDC_BUTTON1, true }, { IDC_CHECK2, false }
+    };
+    static const flowItem modes[] = {
+      { IDC_WATCH_MODE_VARS, false }, { IDC_WATCH_MODE_MEM, false }
+    };
+    const int gap = autorefresh->real_orig.left - refresh->real_orig.right;
+    const int mode_pitch = list->real_orig.top - mode->real_orig.top;
+    int y = flowControls(&m_watchresize,controls,(int)(sizeof(controls)/sizeof(controls[0])),
+                         list->orig.left,list->orig.right,btn->real_orig.top,
+                         btn->real_orig.bottom - btn->real_orig.top,
+                         refresh->real_orig.top - btn->real_orig.top,gap);
+    y += mode->real_orig.top - refresh->real_orig.top;
+    y = flowControls(&m_watchresize,modes,(int)(sizeof(modes)/sizeof(modes[0])),
+                     list->orig.left,list->orig.right,y,
+                     mode->real_orig.bottom - mode->real_orig.top,mode_pitch,gap);
+    list->orig.top = y + mode_pitch;
+  }
+
+  RECT r;
+  GetClientRect(m_hwndwatch,&r);
+  const int orig_h = m_watchresize.get_orig_rect().bottom;
+  const int avail = m_watchresize.dpi_to_sizer(r.bottom) - list->orig.top;
+
+  int h = (int) (avail * m_repl_split + 0.5); // includes splitter
+  const int maxh = avail - (orig_h - list->real_orig.bottom) - WATCH_MIN_LIST_SIZE;
+  if (h < REPL_MIN_SIZE) h = REPL_MIN_SIZE;
+  if (h > maxh) h = maxh;
+  if (h < 0) h = 0;
+
+  // everything below the top of the list is anchored to the bottom of the window, move it up to make room
+  list->orig.bottom = list->real_orig.bottom - h;
+  static const int ids[] = { IDC_WATCH_FILTER, IDC_WATCH_ADD };
+  for (size_t x = 0; x < sizeof(ids)/sizeof(ids[0]); x ++)
+  {
+    WDL_WndSizer__rec *rec = m_watchresize.get_item(ids[x]);
+    if (rec)
+    {
+      rec->orig.top = rec->real_orig.top - h;
+      rec->orig.bottom = rec->real_orig.bottom - h;
+    }
+  }
+
+  // the memory view takes the place of the list and filter
+  if (mem)
+  {
+    mem->orig = list->orig;
+    mem->orig.bottom = filter->orig.bottom;
+  }
+
+  repl->orig.left = list->orig.left;
+  repl->orig.right = list->orig.right;
+  repl->orig.bottom = orig_h - watchGetMargin(&m_watchresize);
+  repl->orig.top = repl->orig.bottom - wdl_max(h - REPL_SPLITTER_SIZE, 0);
+}
 
 WDL_DLGRET SX_Instance::_watchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
@@ -951,8 +2504,8 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
     case WM_GETMINMAXINFO:
       {
         LPMINMAXINFO p=(LPMINMAXINFO)lParam;
-        p->ptMinTrackSize.x = 300;
-        p->ptMinTrackSize.y = 150;
+        p->ptMinTrackSize.x = 400;
+        p->ptMinTrackSize.y = 300;
       }
     return 0;
     case WM_INITDIALOG:
@@ -966,18 +2519,48 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
         m_hwndwatch=hwndDlg;
         m_watchresize.init(hwndDlg); //
         m_watchresize.init_item(IDC_LIST1,1,0,1,1);
+        m_watchresize.init_item(IDC_WATCH_MODE_VARS,1,0,1,0);
+        m_watchresize.init_item(IDC_WATCH_MODE_MEM,1,0,1,0);
         m_watchresize.init_item(IDC_BUTTON2,1,0,1,0);
         m_watchresize.init_item(IDC_BUTTON3,1,0,1,0);
-        m_watchresize.init_item(IDC_BUTTON1,1,1,1,1);
-        m_watchresize.init_item(IDC_CHECK2,1,1,1,1);
+        m_watchresize.init_item(IDC_BUTTON1,1,0,1,0);
+        m_watchresize.init_item(IDC_CHECK2,1,0,1,0);
         m_watchresize.init_item(IDC_EDIT_RECT,0,0,1,1);
         m_watchresize.init_item(IDC_WATCH_FILTER,1,1,1,1);
+        m_watchresize.init_item(IDC_WATCH_ADD,1,1,1,1);
+        setPlaceholderText(GetDlgItem(hwndDlg,IDC_WATCH_FILTER),__LOCALIZE("Filter, or expression to watch","jsfx_ide"));
+        {
+          const controlTooltip tips[] = {
+            { IDC_CHECK2, __LOCALIZE("Update the variables or memory view twice per second","jsfx_ide") },
+            { IDC_BUTTON3, __LOCALIZE("Open in external editor","jsfx_ide") },
+          };
+          setTooltips(hwndDlg,tips,sizeof(tips)/sizeof(tips[0]));
+        }
+#ifdef _WIN32
+        s_watch_filter_oldproc = (WNDPROC)SetWindowLongPtr(GetDlgItem(hwndDlg,IDC_WATCH_FILTER),GWLP_WNDPROC,(LONG_PTR)watchFilterProc);
+#endif
+
+        if (get_ini_file)
+        {
+          const int a = GetPrivateProfileInt("jsfx","watch_replsplit",0,get_ini_file());
+          if (a > 0 && a < 1000) m_repl_split = a * 0.001;
+        }
+        CreateDialogParam(g_hInst,MAKEINTRESOURCE(IDD_JSMEMVIEW),hwndDlg,SX_Instance::_memViewDlgProc,(LPARAM)this);
+        if (m_hwndmem) m_watchresize.init_itemhwnd(m_hwndmem,1,0,1,1);
+        CreateDialogParam(g_hInst,MAKEINTRESOURCE(IDD_JSREPL),hwndDlg,SX_Instance::_replDlgProc,(LPARAM)this);
+        if (m_hwndrepl)
+        {
+          m_watchresize.init_itemhwnd(m_hwndrepl,1,1,1,1);
+          ShowWindow(m_hwndrepl,SW_SHOWNA);
+        }
+        watchUpdateLayout();
+        m_watchresize.onResize();
 
         int wids[]={
 #ifdef _WIN32
-          100,82,36
+          90,72,36,22
 #else
-          100,110,20
+          90,100,20,24
 #endif
         };
         if (get_ini_file)
@@ -985,23 +2568,29 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
           wids[0]=GetPrivateProfileInt("jsfx","watch_c1",wids[0],get_ini_file());
           wids[1]=GetPrivateProfileInt("jsfx","watch_c2",wids[1],get_ini_file());
           wids[2]=GetPrivateProfileInt("jsfx","watch_c3",wids[2],get_ini_file());
+          wids[3]=GetPrivateProfileInt("jsfx","watch_cpin",wids[3],get_ini_file());
           WDL_CursesEditor::s_search_mode = GetPrivateProfileInt("jsfx","edit_searchmode",WDL_CursesEditor::s_search_mode,get_ini_file());
         }
 
         HWND list = GetDlgItem(hwndDlg,IDC_LIST1);
         WDL_UTF8_HookListView(list);
+        initListColumnFit(list);
         ListView_SetExtendedListViewStyleEx(list, LVS_EX_FULLROWSELECT, LVS_EX_FULLROWSELECT);
         {
-          LVCOLUMN lvc={LVCF_TEXT|LVCF_WIDTH,0,wids[0],(char*)__LOCALIZE("Name","jsfx_ide")};
+          LVCOLUMN lvc={LVCF_TEXT|LVCF_WIDTH,0,wids[3],(char*)__LOCALIZE("Pin","jsfx_ide")};
           ListView_InsertColumn(list,0,&lvc);
         }
         {
-          LVCOLUMN lvc={LVCF_TEXT|LVCF_WIDTH,0,wids[1],(char*)__LOCALIZE("Value","jsfx_ide")};
+          LVCOLUMN lvc={LVCF_TEXT|LVCF_WIDTH,0,wids[0],(char*)__LOCALIZE("Name","jsfx_ide")};
           ListView_InsertColumn(list,1,&lvc);
         }
         {
-          LVCOLUMN lvc={LVCF_TEXT|LVCF_WIDTH,0,wids[2],(char*)__LOCALIZE("Refs","jsfx_ide")};
+          LVCOLUMN lvc={LVCF_TEXT|LVCF_WIDTH,0,wids[1],(char*)__LOCALIZE("Value","jsfx_ide")};
           ListView_InsertColumn(list,2,&lvc);
+        }
+        {
+          LVCOLUMN lvc={LVCF_TEXT|LVCF_WIDTH,0,wids[2],(char*)__LOCALIZE("Refs","jsfx_ide")};
+          ListView_InsertColumn(list,3,&lvc);
         }
         HWND h=GetDlgItem(hwndDlg,IDC_EDIT_RECT);
         m_editor_cur=0;
@@ -1030,7 +2619,7 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
         CheckDlgButton(hwndDlg,IDC_CHECK2,BST_CHECKED);
         SetTimer(hwndDlg,1,500,NULL);
         SetTimer(hwndDlg,2,40,NULL);
-        SendMessage(hwndDlg,WM_COMMAND,IDC_BUTTON1,0);
+        watchSetMode(get_ini_file ? GetPrivateProfileInt("jsfx","watch_mode",WATCH_MODE_VARS,get_ini_file()) : WATCH_MODE_VARS);
         if (get_ini_file)
         {
           int x=GetPrivateProfileInt("jsfx","watch_lx",-1,get_ini_file());
@@ -1062,6 +2651,7 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
           if (a>0)
             SendMessage(hwndDlg,WM_USER+200,(WPARAM)a,0);
         }
+        watchOnResize(); // the lists have their columns now, but the size might not have changed since
         SetTimer(hwndDlg,3,1000,NULL);
         if (h) PostMessage(h,WM_SIZE,0,0);
       }
@@ -1072,9 +2662,14 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
         POINT p;
         GetCursorPos(&p);
         RECT r;
-        GetWindowRect(GetDlgItem(hwndDlg,IDC_LIST1),&r);
-        r.right = r.left;
-        r.left -= 5;
+        {
+          // the gap between the code editor and the side panel
+          RECT listr;
+          GetWindowRect(GetDlgItem(hwndDlg,IDC_LIST1),&listr);
+          GetWindowRect(GetDlgItem(hwndDlg,IDC_EDIT_RECT),&r);
+          r.left = r.right;
+          r.right = listr.left;
+        }
         if (PtInRect(&r,p))
         {
           if (uMsg == WM_SETCURSOR)
@@ -1086,21 +2681,64 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
           s_size_cap=1;
           SetCapture(hwndDlg);
         }
+        else if (watchGetReplRect(&r))
+        {
+          ScreenToClient(hwndDlg,&p);
+          r.bottom = r.top;
+          r.top -= m_watchresize.sizer_to_dpi(REPL_SPLITTER_SIZE);
+          if (PtInRect(&r,p))
+          {
+            if (uMsg == WM_SETCURSOR)
+            {
+              SetCursor(LoadCursor(NULL,IDC_SIZENS));
+              return -1;
+            }
+            s_size_offs=p.y - r.top;
+            s_size_cap=2;
+            SetCapture(hwndDlg);
+          }
+        }
       }
     break;
     case WM_MOUSEMOVE:
-      if (GetCapture()==hwndDlg && s_size_cap)
+      if (GetCapture()==hwndDlg && s_size_cap == 2)
       {
         RECT r;
         GetClientRect(hwndDlg,&r);
-        SendMessage(hwndDlg,WM_USER+200,(WPARAM)(r.right - GET_X_LPARAM(lParam) - s_size_offs),0);
+        const WDL_WndSizer__rec *list = m_watchresize.get_item(IDC_LIST1);
+        const int avail = list ? r.bottom - m_watchresize.sizer_to_dpi(list->orig.top) : 0;
+        if (avail > 0)
+        {
+          const double v = (r.bottom - m_watchresize.sizer_to_dpi(watchGetMargin(&m_watchresize)) -
+                            (GET_Y_LPARAM(lParam) - s_size_offs)) / (double)avail;
+          m_repl_split = wdl_clamp(v,0.001,0.999);
+          watchUpdateLayout();
+          watchOnResize();
+        }
+      }
+      else if (GetCapture()==hwndDlg && s_size_cap)
+      {
+        RECT r;
+        GetClientRect(hwndDlg,&r);
+        SendMessage(hwndDlg,WM_USER+200,(WPARAM)wdl_max(r.right - m_watchresize.sizer_to_dpi(watchGetMargin(&m_watchresize)) -
+                                                          (GET_X_LPARAM(lParam) - s_size_offs),0),0);
       }
     break;
     case WM_LBUTTONUP:
       if (GetCapture() == hwndDlg)
       {
         ReleaseCapture();
-        if (s_size_cap)
+        if (s_size_cap == 2)
+        {
+          s_size_cap=0;
+          if (get_ini_file)
+          {
+            char buf[64];
+            snprintf(buf,sizeof(buf),"%d",(int)(m_repl_split*1000.0 + 0.5));
+            WritePrivateProfileString("jsfx","watch_replsplit",buf,get_ini_file());
+          }
+        }
+        else if (s_size_cap)
         {
           s_size_cap=0;
           if (get_ini_file)
@@ -1193,21 +2831,54 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
       }
     return 0;
 
+    case WM_NOTIFY:
+      {
+        const NMLISTVIEW *nm = (const NMLISTVIEW *)lParam;
+        // double clicks are ignored, since the first click can move another variable below the mouse
+        if (nm->hdr.idFrom == IDC_LIST1 && nm->hdr.code == NM_CLICK && nm->iSubItem == 0)
+          watchTogglePin(nm->iItem);
+      }
+    return 0;
+
     case WM_COMMAND:
       switch (LOWORD(wParam))
       {
         case IDC_WATCH_FILTER:
-          if (LOWORD(wParam) == EN_CHANGE)
+          if (HIWORD(wParam) == EN_CHANGE)
           {
             KillTimer(hwndDlg,4);
             SetTimer(hwndDlg,4,100,NULL);
           }
         break;
+        case IDC_WATCH_ADD:
+          watchAddFromFilter();
+        return 0;
+        case IDC_WATCH_MODE_VARS:
+        case IDC_WATCH_MODE_MEM:
+          {
+            const int mode = LOWORD(wParam) == IDC_WATCH_MODE_MEM ? WATCH_MODE_MEM : WATCH_MODE_VARS;
+            if (mode == m_watch_mode) break;
+            watchSetMode(mode);
+            if (get_ini_file)
+            {
+              char buf[32];
+              snprintf(buf,sizeof(buf),"%d",m_watch_mode);
+              WritePrivateProfileString("jsfx","watch_mode",buf,get_ini_file());
+            }
+          }
+        break;
         case IDC_BUTTON1:
         {
+          if (m_watch_mode == WATCH_MODE_MEM)
+          {
+            memViewRefresh();
+            return 0;
+          }
+
           if (!m_vm)
           {
             m_watchlist.Empty(true);
+            watchUpdateExprs();
           }
           else if (lParam != (LPARAM)GetDlgItem(hwndDlg,IDC_WATCH_FILTER) && !is_in_gfx())
           {
@@ -1284,6 +2955,7 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
             {
               m_watchlist.Delete(m_watchlist.GetSize()-1, true);
             }
+            watchUpdateExprs();
             qsort(m_watchlist.GetList(),m_watchlist.GetSize(),sizeof(void *),watchlistsortfunc);
           }
 
@@ -1298,9 +2970,17 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
           int outcnt=0;
           int i;
           int hadreg=0;
-          for(i=0;i<m_watchlist.GetSize();i++)
+          const int nwatch = m_watchlist.GetSize();
+          for(i=0;i<m_watch_exprs.GetSize();i++)
           {
-            watchNameValue *p = m_watchlist.Get(i);
+            const watchExpr *w = m_watch_exprs.Get(i);
+            SetListViewRowPin(list,l,outcnt++,true,w->expr.Get(),w->value.Get(),-1);
+          }
+          for(i=m_watch_pins.GetSize() ? 0 : nwatch;i<nwatch*2;i++) // pinned first, then the others
+          {
+            const bool pinned = i < nwatch;
+            watchNameValue *p = m_watchlist.Get(pinned ? i : i-nwatch);
+            if (m_watch_pins.Exists(p->name) != pinned) continue;
             const int isreg = p->isreg;
             int use_refcnt = p->refcnt;
 
@@ -1324,6 +3004,12 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
               }
             }
 
+            if (pinned)
+            {
+              SetListViewRowPin(list,l,outcnt++,true,p->name,use_buf,use_refcnt);
+              continue;
+            }
+
             const char *srchp[2] = { p->name,use_buf };
             if (WDL_hasStringsEx2(srchp,2,&filtlp,use_refcnt, use_buf == buf ? &p->val : NULL))
             {
@@ -1341,7 +3027,7 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
                   SetListViewRow(list,l,outcnt++,"Globals:","--------------",-1);
               }
 
-              SetListViewRow(list,l,outcnt++,p->name,use_buf,use_refcnt);
+              SetListViewRowPin(list,l,outcnt++,false,p->name,use_buf,use_refcnt);
             }
           }
           {
@@ -1390,6 +3076,7 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
           }
 
           // repopulate list
+
         }
         return 0;
 
@@ -1412,12 +3099,14 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
         RECT r;
         GetClientRect(hwndDlg,&r);
         int widpos = (int)wParam;
-        if (widpos < 80) widpos=80;
+        const int minw = m_watchresize.sizer_to_dpi(watchGetMinWidth(&m_watchresize));
+        if (widpos < minw) widpos=minw;
         if (widpos > r.right-80) widpos=r.right-80;
 
         GetWindowRect(GetDlgItem(hwndDlg,IDC_LIST1),&r);
         WDL_WndSizer__rec *r1 = m_watchresize.get_item(IDC_LIST1);
         WDL_WndSizer__rec *edit1 = m_watchresize.get_item(IDC_WATCH_FILTER);
+        WDL_WndSizer__rec *addbtn = m_watchresize.get_item(IDC_WATCH_ADD);
 
         widpos = m_watchresize.dpi_to_sizer(widpos);
         int curw = m_watchresize.dpi_to_sizer(r.right-r.left);
@@ -1440,6 +3129,10 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
             {
               p->orig.left=r1->orig.left;
             }
+            else if (p==addbtn)
+            {
+              // stays at the right of the filter
+            }
             else if (p==r2)
             {
               p->orig.right = p->real_orig.right + dx;
@@ -1451,7 +3144,8 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
               p->orig.left += dx;
             }
           }
-          if (!lParam) m_watchresize.onResize();
+          watchUpdateLayout(); // the above resets vertical positions
+          if (!lParam) watchOnResize();
         }
       }
     break;
@@ -1461,7 +3155,8 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
         RECT r;
         GetWindowRect(GetDlgItem(hwndDlg,IDC_LIST1),&r);
         SendMessage(hwndDlg,WM_USER+200,r.right-r.left,1);
-        m_watchresize.onResize();
+        watchUpdateLayout();
+        watchOnResize();
       }
     return 0;
 
@@ -1522,10 +3217,12 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
 
         HWND hlist=GetDlgItem(hwndDlg,IDC_LIST1);
         sprintf(buf,"%d",ListView_GetColumnWidth(hlist, 0));
-        WritePrivateProfileString("jsfx","watch_c1",buf,get_ini_file());
+        WritePrivateProfileString("jsfx","watch_cpin",buf,get_ini_file());
         sprintf(buf,"%d",ListView_GetColumnWidth(hlist, 1));
-        WritePrivateProfileString("jsfx","watch_c2",buf,get_ini_file());
+        WritePrivateProfileString("jsfx","watch_c1",buf,get_ini_file());
         sprintf(buf,"%d",ListView_GetColumnWidth(hlist, 2));
+        WritePrivateProfileString("jsfx","watch_c2",buf,get_ini_file());
+        sprintf(buf,"%d",ListView_GetColumnWidth(hlist, 3));
         WritePrivateProfileString("jsfx","watch_c3",buf,get_ini_file());
         if (g_config_fontsize_ptr)
         {

@@ -176,8 +176,83 @@ class SX_Instance
     HWND m_hwndwatch;
     WDL_WndSizer m_watchresize;
 
-    #define NUM_WATCHLIST_COLS 3
+    // right side of the IDE: the variable list or memory view (depending on m_watch_mode), and the REPL below
+    enum { WATCH_MODE_VARS=0, WATCH_MODE_MEM }; // saved in the .ini
+    void watchSetMode(int mode);
+    void watchUpdateLayout(); // updates m_watchresize's rects, caller should call watchOnResize()
+    void watchOnResize(); // moves the controls, fits the columns of the lists
+    // resizes columns so that they fill the list, keeping the proportions chosen by the user
+    struct ListColumnFit
+    {
+      enum { MAX_COLS=8 };
+      ListColumnFit() { memset(weight,0,sizeof(weight)); memset(last,0,sizeof(last)); }
+      void fit(HWND list, const int *minw, int ncols); // minw: minimum widths, 0 if the column isn't resized
+      int weight[MAX_COLS], last[MAX_COLS];
+    };
+    ListColumnFit m_watch_colfit, m_mem_colfit;
+    bool watchGetReplRect(RECT *r) const; // in client coordinates of m_hwndwatch
+    int m_watch_mode;
+    double m_repl_split; // fraction of the right side's height used by the REPL
+
+    // memory view, child of m_hwndwatch
+    static WDL_DLGRET _memViewDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
+    WDL_DLGRET MemViewDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
+    HWND m_hwndmem;
+    WDL_WndSizer m_memresize;
+    // the list is LVS_OWNERDATA, so large ranges are fine
+    enum { MEMVIEW_CACHE_SIZE=256 };
+    void memViewRefresh(); // re-evaluates the range, updates the list if anything visible changed. does nothing if not WATCH_MODE_MEM
+    void memViewLoadCache(int row); // reads values surrounding row
+    void memViewGetText(int row, int col, char *buf, int bufsz);
+    void memViewLoadPeaks(int width);
+    void memViewUpdateMode(); // call after changing m_mem_graph, m_mem_gmem or m_mem_hex
+    int memViewGetSize() const; // size of the address space being viewed. caller must own m_mutex
+    const EEL_F *memViewGetPtr(unsigned int addr) const; // valid to the end of addr's block, NULL if not allocated. caller must own m_mutex
+    bool memViewGetGraphRect(RECT *r) const; // in client coordinates of m_hwndmem
+    void memViewDrawGraph(HDC hdc, const RECT *r);
+    WDL_FastString m_mem_expr[2]; // start, length -- as entered by the user
+    WDL_FastString m_mem_name; // what to display before [index]
+    WDL_FastString m_mem_errname; // what m_mem_err is about
+    const char *m_mem_err; // if set, displayed in place of values
+    int m_mem_addr; // address of first row
+    int m_mem_rows;
+    int m_mem_cache_start, m_mem_cache_cnt; // rows in cache, cnt=0 if not valid
+    struct memViewValue { double v; int allocated, pad; };
+    memViewValue m_mem_cache[MEMVIEW_CACHE_SIZE];
+    bool m_mem_graph; // display a graph in place of the list
+    bool m_mem_hex; // list displays integers as hexadecimal
+    bool m_mem_gmem; // view gmem (of the effect's options:gmem= namespace, if any) rather than local memory
+    struct memViewPeak { double minv, maxv; }; // minv>maxv if no finite values
+    WDL_TypedBuf<memViewPeak> m_mem_peaks; // each covers 1/GetSize() of the range
+
+    // REPL, child of m_hwndwatch
+    static WDL_DLGRET _replDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
+    WDL_DLGRET ReplDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
+    HWND m_hwndrepl;
+    WDL_WndSizer m_replresize;
+    enum { REPL_MAX_HISTORY=100, REPL_MAX_LOG=16384 };
+    bool replEval(const char *code, WDL_FastString *out); // runs code in the effect's VM. returns false if error, out is set to the result or error
+    void replSubmit(); // evaluates the contents of the input box
+    bool replOnKey(WPARAM vk); // key pressed in the input box, returns true if handled
+    WDL_PtrList<char> m_repl_history; // oldest first
+    int m_repl_history_pos; // GetSize() if not browsing
+    WDL_FastString m_repl_log;
+    WDL_PtrList<void> m_repl_ch; // code which defined functions, needs to exist until the next clear_code()
+    EEL_F m_repl_result;
+    bool m_repl_compiling; // allows code to access m_repl_result, see sx_effect_var_resolver()
+
+    #define NUM_WATCHLIST_COLS 4 // pin, name, value, refs
     WDL_PtrList<char> m_watch_cache; // listview last values*NUM_WATCHLIST_COLS, can be NULL for empty string
+    WDL_StringKeyedArray<bool> m_watch_pins; // names as displayed, listed first and regardless of the filter. kept if the variable goes away
+    void watchTogglePin(int row); // does nothing if the row can't be pinned
+
+    struct watchExpr
+    {
+      WDL_FastString expr, value; // value is displayed as is, can be an error
+    };
+    WDL_PtrList<watchExpr> m_watch_exprs; // first rows of the list, before the pinned variables
+    void watchAddFromFilter(); // pins the variable named by the filter field, or adds its contents as an expression
+    void watchUpdateExprs(); // re-evaluates m_watch_exprs, does not update the list
 
     win32CursesCtx m_editor_curses;
     WDL_PtrList<SX_Editor> m_editor_list;
@@ -447,6 +522,9 @@ class SX_Instance
     bool m_want_all_kb,m_no_meters;
     WDL_FastString m_gmem_name;
     void set_gmem_name(const char *name);
+    // gmem as seen by this effect (the m_gmem_name namespace, or the default one). call from the main thread
+    int gmemGetSize() const;
+    const EEL_F *gmemGetPtr(unsigned int addr) const; // valid to the end of addr's block, NULL if not allocated
 
     int m_in_gfx; // currently calling gfx code from main thread, avoid doing certain things to graphics code/vm if this is set
     int m_gfx_want_idle; // 1=run idle, 2=run idle only
