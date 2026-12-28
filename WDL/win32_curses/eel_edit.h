@@ -103,6 +103,9 @@ public:
   virtual int overrideSyntaxDrawingForLine(int *skipcnt, const char **p, int *c_comment_state, int *last_attr) { return 0; }
   virtual int namedTokenHighlight(const char *tokStart, int len, int state);
 
+  // tok points into the line being drawn. return true to draw a variable with SYNTAX_UNUSED (implementation must set its color)
+  virtual bool is_unused_token(const char *tok, int toklen) { return false; }
+
   virtual int is_code_start_line(const char *p) { return 0; } // pass NULL to see if code-start-lines are even used
 
   virtual void draw_string_internal(int *skipcnt, const char *str, int amt, int *attr, int newAttr);
@@ -133,6 +136,12 @@ public:
   // chkmask: KEYWORD_MASK_* or ~0 for all
   // ignoreline= line to ignore function defs on.
   virtual int peek_get_token_info(const char *name, char *sstr, size_t sstr_sz, int chkmask, int ignoreline);
+
+  // &1=can be called without parameters, &2=has parameters. both if there are multiple definitions, 0 if unknown
+  enum { FUNC_NO_PARMS=1, FUNC_HAS_PARMS=2 };
+  virtual int get_func_parms_flags(const char *name, bool is_user);
+  static int parse_parms_flags(const char *desc); // desc is (parameters), or name(parameters)
+
   virtual void get_suggested_token_names(const char *fname, int chkmask, suggested_matchlist *list);
   virtual int fuzzy_match(const char *codestr, const char *refstr); // returns score
 
@@ -140,6 +149,22 @@ public:
   virtual void setInfoExpanded(int which);
 
   virtual void open_import_line();
+
+  // name is used to find the column, the cursor is placed before it (or before "function" if is_func)
+  void goto_definition(int line, const char *name, bool is_func);
+
+  // called when ctrl+doubleclicking (etc) a symbol. return true if the cursor was moved, or another tab was opened
+  virtual bool goto_external_function(const char *name) { return false; } // name is not defined in this file
+  virtual bool goto_variable(const char *name, int bytepos) { return false; } // bytepos in current line
+
+  // functions defined in other files, for the right click menu
+  struct externalFunc
+  {
+    WDL_FastString fn, name, label;
+    int line;
+  };
+  virtual void get_external_functions(WDL_PtrList<externalFunc> *list) { } // must be grouped by fn
+  virtual void goto_external(const externalFunc *f) { }
 
   virtual void get_extra_filepos_names(WDL_LogicalSortStringKeyedArray<int> * list, int pass) { }
 

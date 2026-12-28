@@ -54,6 +54,9 @@
     <ClCompile Include="..\sfx_edit.cpp">
       <Filter>Source Files\jsfx</Filter>
     </ClCompile>
+    <ClCompile Include="..\sfx_symbols.cpp">
+      <Filter>Source Files\jsfx</Filter>
+    </ClCompile>
     <ClCompile Include="..\sfxui.cpp">
       <Filter>Source Files\jsfx</Filter>
     </ClCompile>

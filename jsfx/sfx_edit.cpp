@@ -118,13 +118,22 @@ int SX_Editor::updateFile()  // overrides for recompile
 {
   int rv = EEL_Editor::updateFile();
   if (rv) return rv;
-  WDL_FastString str;
-  m_parent->DoRecompile(m_parent->m_hwndwatch, 0 /* preserve everything*/, &str);
-  draw_message(str.Get()[0]?str.Get():(char*)"RECOMPILED OK!");
+
+  recompile();
 
   if (plugin_register) plugin_register("jsfx_namecache_remove", (void*)m_filename.Get());
 
   return 0;
+}
+
+void SX_Editor::recompile(int resetFlags)
+{
+  if (m_parent) for (int x = 0; x < m_parent->m_editor_list.GetSize(); x ++)
+    m_parent->m_editor_list.Get(x)->m_imported.reset();
+
+  WDL_FastString str;
+  m_parent->DoRecompile(m_parent->m_hwndwatch, resetFlags, &str);
+  draw_message(str.Get()[0]?str.Get():(char*)"RECOMPILED OK!");
 }
 
 int SX_Editor::GetTabCount()
@@ -193,6 +202,190 @@ FILE *SX_Editor::tryToFindOrCreateFile(const char *fnp, WDL_FastString *s)
     s->Append(fnp);
   }
   return NULL;
+}
+
+void SX_Editor::get_text(WDL_FastString *out) const
+{
+  out->Set("");
+  for (int x = 0; x < m_text.GetSize(); x ++)
+  {
+    const WDL_FastString *s = m_text.Get(x);
+    if (s) out->Append(s);
+    out->Append("\n");
+  }
+}
+
+bool SX_Editor::get_open_file_text(void *ctx, const char *fn, WDL_FastString *out)
+{
+  SX_Instance *inst = ((SX_Editor *)ctx)->m_parent;
+  if (inst) for (int x = 0; x < inst->m_editor_list.GetSize(); x ++)
+  {
+    SX_Editor *e = inst->m_editor_list.Get(x);
+    if (e && !stricmp(e->m_filename.Get(),fn))
+    {
+      e->get_text(out);
+      return true;
+    }
+  }
+  return false;
+}
+
+void SX_Editor::update_imported()
+{
+  if (!m_parent || !m_imported.needsUpdate()) return;
+  WDL_FastString text;
+  get_text(&text);
+  m_imported.update(m_filename.Get(),text.Get(),m_curs_y,
+      m_parent->m_full_actual_fn_used.Get(),m_parent->m_effectdir.Get(),
+      get_open_file_text,this);
+}
+
+bool SX_Editor::update_unused()
+{
+  WDL_FastString text;
+  get_text(&text);
+  update_imported();
+  if (m_unused_updatecnt == m_imported.getUpdateCount() &&
+      text.GetLength() == m_unused_text.GetLength() &&
+      !memcmp(text.Get(),m_unused_text.Get(),text.GetLength())) return false;
+
+  m_unused_updatecnt = m_imported.getUpdateCount();
+  m_unused_text.Set(&text);
+
+  SX_FileSymbols self;
+  self.parse(text.Get());
+
+  // globals of imported files might be used by other effects
+  const bool want_globals = m_parent && !m_imported.isIncomplete() &&
+    !stricmp(m_filename.Get(),m_parent->m_full_actual_fn_used.Get());
+
+  if (want_globals) for (int x = 0; x < m_imported.getFileCount(); x ++)
+    self.m_usage.merge(&m_imported.getFile(x)->m_usage);
+
+  WDL_TypedBuf<SX_VarUsage::tokenPos> list;
+  self.m_usage.getUnused(&list,want_globals);
+
+  if (list.GetSize() == m_unused.GetSize() &&
+      (!list.GetSize() || !memcmp(list.Get(),m_unused.Get(),list.GetSizeBytes()))) return false;
+
+  m_unused.Resize(0,false);
+  m_unused.Add(list.Get(),list.GetSize());
+  return true;
+}
+
+void SX_Editor::draw(int lineidx)
+{
+  win32CursesCtx *ctx = (win32CursesCtx *)m_cursesCtx;
+  if (ctx)
+  {
+    // halfway between normal text and the background
+    const int fg = ctx->colortab[0][0], bg = ctx->colortab[0][1];
+    __init_pair(ctx,SYNTAX_UNUSED>>NUM_ATTRBITS,((fg&0xfefefe)>>1) + ((bg&0xfefefe)>>1),bg);
+
+    if (update_unused()) lineidx = -1; // other lines can be affected
+  }
+  EEL_Editor::draw(lineidx);
+}
+
+void SX_Editor::draw_line_highlight(int y, const char *p, int *c_comment_state, int line_n)
+{
+  m_draw_text = p;
+  m_draw_line = line_n;
+  EEL_Editor::draw_line_highlight(y,p,c_comment_state,line_n);
+  m_draw_text = NULL;
+}
+
+bool SX_Editor::is_unused_token(const char *tok, int toklen)
+{
+  if (!m_draw_text) return false;
+  const int pos = (int)(tok-m_draw_text);
+  int a = 0, b = m_unused.GetSize();
+  while (a < b)
+  {
+    const int m = (a+b)/2;
+    const SX_VarUsage::tokenPos *r = m_unused.Get()+m;
+    if (r->line == m_draw_line && r->pos == pos) return r->len == toklen;
+    if (r->line < m_draw_line || (r->line == m_draw_line && r->pos < pos)) a = m+1;
+    else b = m;
+  }
+  return false;
+}
+
+bool SX_Editor::goto_file_definition(const char *fn, int line, const char *name, bool is_func)
+{
+  if (!m_parent) return false;
+
+  const WDL_FastString tmp(fn); // fn might be owned by m_imported
+  OpenFileInTab(tmp.Get());
+
+  SX_Editor *e = m_parent->m_editor_list.Get(m_parent->m_editor_cur);
+  if (!e || stricmp(e->m_filename.Get(),tmp.Get())) return false;
+
+  e->goto_definition(line,name,is_func);
+  return true;
+}
+
+void SX_Editor::get_external_functions(WDL_PtrList<externalFunc> *list)
+{
+  m_imported.forceUpdate();
+  update_imported();
+  for (int x = 0; x < m_imported.getFileCount(); x ++)
+  {
+    const SX_FileSymbols *f = m_imported.getFile(x);
+    for (int i = 0; i < f->m_funcs.GetSize(); i ++)
+    {
+      const SX_FileSymbols::funcRec *r = f->m_funcs.Get(i);
+      externalFunc *rec = new externalFunc;
+      rec->fn.Set(f->m_fn.Get());
+      rec->name.Set(r->name.Get());
+      rec->label.Set(r->desc.Get(),r->parms_end);
+      rec->line = r->line;
+      list->Add(rec);
+    }
+  }
+}
+
+void SX_Editor::goto_external(const externalFunc *f)
+{
+  goto_file_definition(f->fn.Get(),f->line,f->name.Get(),true);
+}
+
+bool SX_Editor::goto_external_function(const char *name)
+{
+  m_imported.forceUpdate();
+  update_imported();
+
+  const char *fn = NULL;
+  const SX_FileSymbols::funcRec *r = m_imported.findFunction(name,&fn);
+  return r && goto_file_definition(fn,r->line,name,true);
+}
+
+bool SX_Editor::goto_variable(const char *name, int bytepos)
+{
+  WDL_FastString text;
+  get_text(&text);
+  SX_FileSymbols self;
+  self.parse(text.Get(),m_curs_y,bytepos);
+
+  if (self.m_local_line >= 0)
+  {
+    if (self.m_local_line == m_curs_y) return false;
+    goto_definition(self.m_local_line,name,false);
+    return true;
+  }
+
+  m_imported.forceUpdate();
+  update_imported();
+
+  const char *fn = NULL;
+  const SX_FileSymbols::varRec *r = self.m_vars.GetPtr(name), *imp = m_imported.findVariable(name,&fn);
+
+  // if already at the definition in this file, go to the imported one, if any
+  if (imp && (!r || r->line == m_curs_y || imp->kind > r->kind)) return goto_file_definition(fn,imp->line,name,false);
+
+  if (!r || r->line == m_curs_y) return false;
+  goto_definition(r->line,name,false);
+  return true;
 }
 
 int SX_Editor::is_code_start_line(const char *p)
@@ -330,6 +523,34 @@ void SX_Editor::get_suggested_token_names(const char *fname, int chkmask, sugges
     }
   }
   EEL_Editor::get_suggested_token_names(fname,chkmask,list);
+
+  if (!(chkmask & (KEYWORD_MASK_USER_FUNC|KEYWORD_MASK_USER_VAR))) return;
+
+  update_imported();
+  for (int x=0;x<m_imported.getFileCount();x++)
+  {
+    const SX_FileSymbols *f = m_imported.getFile(x);
+    if (chkmask & KEYWORD_MASK_USER_FUNC) for (int i=0;i<f->m_funcs.GetSize();i++)
+    {
+      const char *k = f->m_funcs.Get(i)->name.Get();
+      int score = fuzzy_match(fname,k);
+      if (score>0) list->add(k,score,suggested_matchlist::MODE_USERFUNC);
+    }
+    if (chkmask & KEYWORD_MASK_USER_VAR) for (int i=0;i<f->m_vars.GetSize();i++)
+    {
+      const char *k=NULL;
+      const SX_FileSymbols::varRec *r = f->m_vars.EnumeratePtr(i,&k);
+      if (!r || !k || *k == '#' || r->kind == SX_FileSymbols::VARDEF_SLIDER) continue;
+      int score = fuzzy_match(fname,k);
+      if (score<=0 || s_regvar_list.Get(k)) continue;
+
+      // already in the list if it's in the VM. it won't be if not compiled since importing
+      peek_lock();
+      const bool in_vm = m_parent && m_parent->m_vm && NSEEL_VM_getvar(m_parent->m_vm,k);
+      peek_unlock();
+      if (!in_vm) list->add(k,score,suggested_matchlist::MODE_VAR);
+    }
+  }
 }
 
 void SX_Editor::on_help(const char *str, int curChar) // curChar is current character if str is NULL
@@ -428,9 +649,39 @@ bool SX_Editor::line_has_openable_file(const char *line, int cursor_pos, char *f
   return false;
 }
 
+int SX_Editor::get_func_parms_flags(const char *name, bool is_user)
+{
+  int rv = EEL_Editor::get_func_parms_flags(name,is_user);
+  if (is_user)
+  {
+    update_imported();
+    for (int x = 0; x < m_imported.getFileCount(); x ++)
+    {
+      const SX_FileSymbols *f = m_imported.getFile(x);
+      for (int i = 0; i < f->m_funcs.GetSize(); i ++)
+      {
+        const SX_FileSymbols::funcRec *r = f->m_funcs.Get(i);
+        if (!stricmp(r->name.Get(),name)) rv |= parse_parms_flags(r->desc.Get());
+      }
+    }
+  }
+  return rv;
+}
+
 int SX_Editor::peek_get_token_info(const char *name, char *sstr, size_t sstr_sz, int chkmask, int ignoreline)
 {
   int r = EEL_Editor::peek_get_token_info(name,sstr,sstr_sz,chkmask,ignoreline);
+  if (r != KEYWORD_MASK_USER_FUNC && (chkmask & KEYWORD_MASK_USER_FUNC))
+  {
+    update_imported();
+    const SX_FileSymbols::funcRec *f = m_imported.findFunction(name,NULL);
+    if (f)
+    {
+      lstrcpyn_safe(sstr,f->desc.Get(),sstr_sz);
+      return KEYWORD_MASK_USER_FUNC;
+    }
+  }
+
   if (m_parent && (chkmask & KEYWORD_MASK_USER_VAR))
   {
     EEL_F *p = sx_effect_var_resolver(m_parent,name);
@@ -514,6 +765,18 @@ int SX_Editor::peek_get_token_info(const char *name, char *sstr, size_t sstr_sz,
           break;
         }
       }
+    }
+  }
+  else if (!r && (chkmask & KEYWORD_MASK_USER_VAR))
+  {
+    // not in the VM, but might be once compiled
+    update_imported();
+    const char *fn = NULL;
+    const SX_FileSymbols::varRec *v = m_imported.findVariable(name,&fn);
+    if (v)
+    {
+      snprintf(sstr,sstr_sz,"%s: set in %s, line %d",name,WDL_get_filepart(fn),v->line+1);
+      return KEYWORD_MASK_USER_VAR;
     }
   }
   return r;
@@ -1328,6 +1591,7 @@ void SX_Instance::switchToEditor(int which)
   {
     e->m_top_margin=m_editor_list.GetSize()>1 ? 2 : 1;
     e->m_cursesCtx=&m_editor_curses;
+    e->onActivate();
     e->draw();
     e->setCursor();
   }

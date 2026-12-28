@@ -427,6 +427,7 @@ int EEL_Editor::do_draw_line(const char *p, int *c_comment_state, int last_attr)
       if (ignoreSyntaxState == -2) goto dostr;
       int def_attr = A_NORMAL;
       bool isf=true;
+      const bool unused = is_unused_token(tok,toklen);
       if (tok[0] == '#')
         def_attr = SYNTAX_STRINGVAR;
       while (toklen > 0)
@@ -444,13 +445,15 @@ int EEL_Editor::do_draw_line(const char *p, int *c_comment_state, int last_attr)
             if (ntok && ntok_len>0 && *ntok == '(') def_attr = attr = SYNTAX_FUNC2;
           }
 
-          draw_string(&skipcnt,tok,this_len,&last_attr,attr==A_NORMAL?def_attr:attr);
+          if (attr == A_NORMAL) attr = def_attr;
+          if (unused && (attr == A_NORMAL || attr == SYNTAX_STRINGVAR)) attr = SYNTAX_UNUSED;
+          draw_string(&skipcnt,tok,this_len,&last_attr,attr);
           tok += this_len;
           toklen -= this_len;
         }
         if (toklen > 0)
         {
-          draw_string(&skipcnt,tok,1,&last_attr,SYNTAX_HIGHLIGHT1);
+          draw_string(&skipcnt,tok,1,&last_attr,unused ? SYNTAX_UNUSED : SYNTAX_HIGHLIGHT1);
           tok++;
           toklen--;
         }
@@ -1256,6 +1259,41 @@ void EEL_Editor::get_suggested_token_names(const char *fname, int chkmask, sugge
   }
 }
 
+int EEL_Editor::parse_parms_flags(const char *desc)
+{
+  while (*desc && *desc != '(') desc++;
+  if (!*desc) return 0;
+  desc++;
+  while (*desc == ' ' || *desc == '\t') desc++;
+  // built-in functions can be documented as name((no parameters))
+  return *desc == ')' || !strncmp(desc,"(no parameters)",15) ? FUNC_NO_PARMS : FUNC_HAS_PARMS;
+}
+
+int EEL_Editor::get_func_parms_flags(const char *name, bool is_user)
+{
+  int rv = 0;
+  if (is_user)
+  {
+    m_code_func_cache_lines = -1; // parameters might have just been edited
+    ensure_code_func_cache_valid();
+    for (int x = 0; x < m_code_func_cache.GetSize(); x ++)
+    {
+      const char *p = m_code_func_cache.Get(x) + sizeof(int);
+      if (!(m_case_sensitive ? strcmp(p,name) : stricmp(p,name)))
+        rv |= parse_parms_flags(p+strlen(p)+1);
+    }
+  }
+  else
+  {
+    char buf[1024];
+    buf[0]=0;
+    if (peek_get_token_info(name,buf,sizeof(buf),KEYWORD_MASK_BUILTIN_FUNC,-1) == KEYWORD_MASK_BUILTIN_FUNC &&
+        !strnicmp(buf,name,strlen(name))) // otherwise not documented
+      rv = parse_parms_flags(buf);
+  }
+  return rv;
+}
+
 int EEL_Editor::peek_get_token_info(const char *name, char *sstr, size_t sstr_sz, int chkmask, int ignoreline)
 {
   if (chkmask&KEYWORD_MASK_USER_FUNC)
@@ -1927,7 +1965,11 @@ int EEL_Editor::onChar(int c)
           if (sug_mode == suggested_matchlist::MODE_FUNC || sug_mode == suggested_matchlist::MODE_USERFUNC)
           {
             if (pos >= l->GetLength() || l->Get()[pos] != '(')
-              l->Insert("(",pos++);
+            {
+              const bool close = get_func_parms_flags(buf,sug_mode == suggested_matchlist::MODE_USERFUNC) == FUNC_NO_PARMS;
+              l->Insert(close ? "()" : "(",pos);
+              pos += close ? 2 : 1;
+            }
           }
           m_curs_x = WDL_utf8_bytepos_to_charpos(l->Get(),pos);
           draw();
@@ -2223,6 +2265,42 @@ void EEL_Editor::setInfoExpanded(int which)
   WDL_CursesEditor::setInfoExpanded(which);
 }
 
+void EEL_Editor::goto_definition(int line, const char *name, bool is_func)
+{
+  const WDL_FastString *fs = m_text.Get(line);
+  if (!fs) return;
+
+  const char *str = fs->Get();
+  int pos = 0;
+  while (str[pos] == ' ' || str[pos] == '\t') pos++; // used if not found
+
+  const char *prefix = is_func && m_function_prefix ? m_function_prefix : "";
+  const int prefix_len = (int)strlen(prefix), name_len = (int)strlen(name);
+#define IS_SYM_CHAR(c) (isalnum_safe(c) || (c) == '_' || (c) == '.' || (c) == '#')
+  if (name_len > 0) for (int x = 0; str[x]; x ++)
+  {
+    if (x > 0 && IS_SYM_CHAR(str[x-1])) continue;
+
+    const char *p = str+x;
+    if (m_case_sensitive ? strncmp(p,prefix,prefix_len) : strnicmp(p,prefix,prefix_len)) continue;
+    p += prefix_len;
+    if (prefix_len) while (*p == ' ') p++;
+
+    if (!(m_case_sensitive ? strncmp(p,name,name_len) : strnicmp(p,name,name_len)) && !IS_SYM_CHAR(p[name_len]))
+    {
+      pos = x;
+      break;
+    }
+  }
+#undef IS_SYM_CHAR
+
+  m_curs_y = line;
+  m_curs_x = WDL_utf8_bytepos_to_charpos(str,pos);
+  m_want_x = -1;
+  m_selecting = 0;
+  setCursor(0,0.25);
+}
+
 void EEL_Editor::onRightClick(HWND hwnd)
 {
   WDL_LogicalSortStringKeyedArray<int> flist(m_case_sensitive);
@@ -2255,7 +2333,10 @@ void EEL_Editor::onRightClick(HWND hwnd)
 
   get_extra_filepos_names(&flist,1);
 
-  if (flist.GetSize())
+  WDL_PtrList<externalFunc> extlist;
+  if (!(GetAsyncKeyState(VK_CONTROL)&0x8000)) get_external_functions(&extlist);
+
+  if (flist.GetSize() || extlist.GetSize())
   {
     HMENU hm=CreatePopupMenu();
     int pos=0;
@@ -2265,19 +2346,57 @@ void EEL_Editor::onRightClick(HWND hwnd)
       int line=flist.Enumerate(i, &fname);
       InsertMenu(hm, pos++, MF_STRING|MF_BYPOSITION, line+1, fname);
     }
+
+    // submenu for each file
+    const int ext_id = m_text.GetSize()+1;
+    if (pos && extlist.GetSize()) InsertMenu(hm, pos++, MF_SEPARATOR|MF_BYPOSITION, 0, NULL);
+    for (i=0; i < extlist.GetSize(); )
+    {
+      const char *fn = extlist.Get(i)->fn.Get();
+      WDL_LogicalSortStringKeyedArray<int> sorted(m_case_sensitive);
+      for (; i < extlist.GetSize() && !strcmp(extlist.Get(i)->fn.Get(),fn); i ++)
+        sorted.AddUnsorted(extlist.Get(i)->label.Get(),i);
+      sorted.Resort();
+
+      HMENU sub=CreatePopupMenu();
+      for (int x=0; x < sorted.GetSize(); x ++)
+      {
+        const char *label=NULL;
+        const int idx = sorted.Enumerate(x,&label);
+        InsertMenu(sub, x, MF_STRING|MF_BYPOSITION, ext_id+idx, label);
+      }
+      InsertMenu(hm, pos++, MF_POPUP|MF_STRING|MF_BYPOSITION, (UINT_PTR)sub, WDL_get_filepart(fn));
+    }
+
     POINT p;
     GetCursorPos(&p);
     int ret=TrackPopupMenu(hm, TPM_NONOTIFY|TPM_RETURNCMD, p.x, p.y, 0, hwnd, NULL);
     DestroyMenu(hm);
-    if (ret > 0)
+    if (ret >= ext_id)
     {
-      GoToLine(ret-1,true);
+      const externalFunc *f = extlist.Get(ret-ext_id);
+      if (f) goto_external(f);
+    }
+    else if (ret > 0)
+    {
+      WDL_FastString name;
+      for (i=0; i < flist.GetSize(); ++i)
+      {
+        const char *label=NULL;
+        if (flist.Enumerate(i,&label) == ret-1 && label)
+        {
+          name.Set(label,(int)strcspn(label,"("));
+          break;
+        }
+      }
+      goto_definition(ret-1,name.Get(),name.Get()[0] != '@');
     }
   }
   else
   {
     doWatchInfo(0);
   }
+  extlist.Empty(true);
 }
 
 void EEL_Editor::ensure_code_func_cache_valid()
@@ -2373,8 +2492,10 @@ LRESULT EEL_Editor::onMouseMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
           }
         }
 
-        // ctrl+doubleclicking a function goes to it
-        if (!(g_eel_editor_flags&1) != !CTRL_KEY_DOWN)
+        // ctrl+doubleclicking a function goes to it (or doubleclicking, depending on preferences)
+        // variables always require ctrl, as doubleclicking is useful for selecting them
+        const bool ctrl = !!CTRL_KEY_DOWN, want_func = !(g_eel_editor_flags&1) == ctrl;
+        if (want_func || ctrl)
         {
           WDL_FastString *l=m_text.Get(m_curs_y);
           if (l)
@@ -2386,26 +2507,47 @@ LRESULT EEL_Editor::onMouseMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
 
             if (tok && cursor <= tok+toklen)
             {
-              ensure_code_func_cache_valid();
+              char name[512];
+              const char * const full_tok = tok;
+              const int full_toklen = toklen;
 
-              while (toklen > 0)
+              if (want_func) ensure_code_func_cache_valid();
+
+              while (want_func && toklen > 0)
               {
+                bool is_definition = false;
                 for (int i = 0; i < m_code_func_cache.GetSize(); i ++)
                 {
                   const char *p = m_code_func_cache.Get(i);
                   int line = *(int *)p;
                   p+=sizeof(int);
-                  if (line != m_curs_y && strlen(p) == toklen && (m_case_sensitive ? !strncmp(p,tok,toklen) : !strnicmp(p,tok,toklen)))
+                  if (strlen(p) == toklen && (m_case_sensitive ? !strncmp(p,tok,toklen) : !strnicmp(p,tok,toklen)))
                   {
-                    GoToLine(line,true);
+                    if (line == m_curs_y)
+                    {
+                      is_definition = true;
+                      continue;
+                    }
+                    lstrcpyn_safe(name,tok,wdl_min(toklen+1,(int)sizeof(name)));
+                    goto_definition(line,name,true);
                     return 0;
                   }
                 }
+
+                lstrcpyn_safe(name,tok,wdl_min(toklen+1,(int)sizeof(name)));
+                if (!is_definition && goto_external_function(name)) return 0;
 
                 // try removing any foo. prefixes
                 while (toklen > 0 && *tok != '.') { tok++; toklen--; }
                 tok++;
                 toklen--;
+              }
+
+              while (p < endp && *p == ' ') p++;
+              if (ctrl && cursor >= full_tok && *p != '(')
+              {
+                lstrcpyn_safe(name,full_tok,wdl_min(full_toklen+1,(int)sizeof(name)));
+                if (goto_variable(name,(int)(cursor-l->Get()))) return 0;
               }
             }
           }

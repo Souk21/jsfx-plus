@@ -380,6 +380,7 @@
     <ClCompile Include=".\jsfx_api.cpp" />
     <ClCompile Include=".\miscfunc.cpp" />
     <ClCompile Include=".\sfx_edit.cpp" />
+    <ClCompile Include=".\sfx_symbols.cpp" />
     <ClCompile Include=".\sfxui.cpp" />
     <ClCompile Include="..\WDL\wingui\wndsize.cpp" />
   </ItemGroup>

@@ -159,6 +159,7 @@
     <ClCompile Include="..\miscfunc.cpp" />
     <ClCompile Include="..\sfxui.cpp" />
     <ClCompile Include="..\sfx_edit.cpp" />
+    <ClCompile Include="..\sfx_symbols.cpp" />
     <ClCompile Include="..\..\WDL\eel2\nseel-caltab.c" />
     <ClCompile Include="..\..\WDL\eel2\nseel-cfunc.c" />
     <ClCompile Include="..\..\WDL\eel2\nseel-compiler.c" />

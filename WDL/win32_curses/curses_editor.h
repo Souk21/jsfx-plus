@@ -55,6 +55,7 @@ public:
     COLOR_MESSAGE = COLOR_PAIR(12),
     COLOR_TOPLINE = COLOR_PAIR(13),
     SYNTAX_FUNC2 = COLOR_PAIR(14),
+    SYNTAX_UNUSED = COLOR_PAIR(15), // not in the user color table, see EEL_Editor::is_unused_token()
     COLOR_SEARCHMATCH = COLOR_PAIR(16), // set in draw()
     ATTR_OCCURRENCE = COLOR_PAIR(COLOR_PAIRS/2), // flag, the same colors with a lighter background. set in draw()
 #else
@@ -66,6 +67,7 @@ public:
 
     COLOR_MESSAGE = COLOR_PAIR(2),
     SYNTAX_FUNC2 = COLOR_PAIR(7),
+    SYNTAX_UNUSED = COLOR_PAIR(5),
     COLOR_SEARCHMATCH = COLOR_PAIR(2),
 #endif
     COLOR_BOTTOMLINE = COLOR_PAIR(1),
