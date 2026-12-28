@@ -207,4 +207,37 @@ void __init_pair(win32CursesCtx *ctx, int p, int b, int f);
 
 #endif
 
+// macOS-style editing commands. curses_win32.cpp translates key combinations to these when the key is
+// pressed. Values are above the unicode range, so they can't be confused with typed characters.
+enum
+{
+  KEY_EDITCMD_FIRST=0x110000,
+
+  // cursor movement, extends selection if shift is held
+  KEY_WORD_LEFT=KEY_EDITCMD_FIRST,
+  KEY_WORD_RIGHT,
+  KEY_LINE_START, // first non-whitespace, or column 0 if already there
+  KEY_LINE_END,
+  KEY_PARA_UP, // start of line, or of previous line if already there
+  KEY_PARA_DOWN, // end of line, or of next line if already there
+  KEY_DOC_START,
+  KEY_DOC_END,
+
+  // deletion
+  KEY_DEL_WORD_LEFT,
+  KEY_DEL_WORD_RIGHT,
+  KEY_DEL_LINE_START,
+  KEY_DEL_LINE_END,
+
+  // whole lines: the current line, or all lines containing part of the selection
+  KEY_DELETE_LINES,
+  KEY_MOVE_LINES_UP,
+  KEY_MOVE_LINES_DOWN,
+
+  // cycle through tabs
+  KEY_NEXT_TAB,
+  KEY_PREV_TAB,
+
+};
+
 #endif

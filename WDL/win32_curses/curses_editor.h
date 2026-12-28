@@ -128,6 +128,14 @@ protected:
 
   void indentSelect(int amt);
   void removeSelect();
+  void moveCursorWord(int dir); // dir<0 to start of previous word, dir>0 to end of next word. stops at line edges
+  void onMoveCommand(int c); // KEY_WORD_LEFT..KEY_DOC_END
+  void onDeleteCommand(int c); // KEY_DEL_*
+
+  bool getSelectedLines(int *first, int *last); // current line if no selection, returns false if no lines
+  void deleteLines();
+  void moveLines(int dir); // -1 or 1
+
   void getselectregion(int &minx, int &miny, int &maxx, int &maxy);
   void doDrawString(int y, int line_n, const char *p, int *c_comment_state);
 

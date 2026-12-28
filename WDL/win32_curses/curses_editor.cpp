@@ -15,7 +15,7 @@
 #include "../wdlcstring.h"
 
 #ifndef VALIDATE_TEXT_CHAR
-#define VALIDATE_TEXT_CHAR(thischar) ((thischar) >= 0 && (thischar >= 128 || isspace_safe(thischar) || isgraph_safe(thischar)) && !(thischar >= KEY_DOWN && thischar <= KEY_F12))
+#define VALIDATE_TEXT_CHAR(thischar) ((thischar) >= 0 && (thischar >= 128 || isspace_safe(thischar) || isgraph_safe(thischar)) && !(thischar >= KEY_DOWN && thischar <= KEY_F12) && (thischar) < KEY_EDITCMD_FIRST)
 #endif
 
 
@@ -1806,6 +1806,239 @@ static int categorizeCharForWordNess(int c)
 #define ALT_KEY_DOWN (GetAsyncKeyState(VK_MENU)&0x8000)
 
 
+static bool isWordByte(char c)
+{
+  return (c & 0x80) || isalnum_safe(c) || c == '_'; // treat all non-ASCII as word characters
+}
+
+void WDL_CursesEditor::moveCursorWord(int dir)
+{
+  const WDL_FastString *s = m_text.Get(m_curs_y);
+  const char *p = s ? s->Get() : "";
+  const int len = s ? s->GetLength() : 0;
+  int pos = WDL_utf8_charpos_to_bytepos(p,m_curs_x);
+  if (dir < 0)
+  {
+    if (pos == 0)
+    {
+      if (m_curs_y > 0)
+      {
+        s = m_text.Get(--m_curs_y);
+        m_curs_x = s ? WDL_utf8_get_charlen(s->Get()) : 0;
+      }
+      return;
+    }
+    while (pos > 0 && !isWordByte(p[pos-1])) pos--;
+    while (pos > 0 && isWordByte(p[pos-1])) pos--;
+  }
+  else
+  {
+    if (pos >= len)
+    {
+      if (m_curs_y < m_text.GetSize()-1)
+      {
+        m_curs_y++;
+        m_curs_x = 0;
+      }
+      return;
+    }
+    while (pos < len && !isWordByte(p[pos])) pos++;
+    while (pos < len && isWordByte(p[pos])) pos++;
+  }
+  m_curs_x = WDL_utf8_bytepos_to_charpos(p,pos);
+}
+
+void WDL_CursesEditor::onMoveCommand(int c)
+{
+  if (SHIFT_KEY_DOWN)
+  {
+    if (!m_selecting)
+    {
+      m_select_x2=m_select_x1=m_curs_x; m_select_y2=m_select_y1=m_curs_y;
+      m_selecting=1;
+    }
+  }
+  else if (m_selecting)
+  {
+    // movement is relative to the edge of the selection
+    int miny,maxy,minx,maxx;
+    getselectregion(minx,miny,maxx,maxy);
+    const bool back = c == KEY_WORD_LEFT || c == KEY_LINE_START || c == KEY_PARA_UP || c == KEY_DOC_START;
+    m_curs_x = back ? minx : maxx;
+    m_curs_y = wdl_max(back ? miny : maxy,0);
+    m_selecting=0;
+    draw();
+  }
+
+  const WDL_FastString *s = m_text.Get(m_curs_y);
+  int linelen = s ? WDL_utf8_get_charlen(s->Get()) : 0;
+  if (m_curs_x > linelen) m_curs_x = linelen;
+
+  switch (c)
+  {
+    case KEY_WORD_LEFT: moveCursorWord(-1); break;
+    case KEY_WORD_RIGHT: moveCursorWord(1); break;
+    case KEY_LINE_START:
+      {
+        const char *p = s ? s->Get() : "";
+        int i = 0;
+        while (p[i] == ' ' || p[i] == '\t') i++;
+        m_curs_x = p[i] && i != m_curs_x ? i : 0;
+      }
+    break;
+    case KEY_LINE_END: m_curs_x = linelen; break;
+    case KEY_PARA_UP:
+      if (m_curs_x == 0 && m_curs_y > 0) m_curs_y--;
+      m_curs_x = 0;
+    break;
+    case KEY_PARA_DOWN:
+      if (m_curs_x >= linelen && m_curs_y < m_text.GetSize()-1)
+      {
+        s = m_text.Get(++m_curs_y);
+        linelen = s ? WDL_utf8_get_charlen(s->Get()) : 0;
+      }
+      m_curs_x = linelen;
+    break;
+    case KEY_DOC_START: m_curs_x = m_curs_y = 0; break;
+    case KEY_DOC_END:
+      m_curs_y = wdl_max(m_text.GetSize()-1,0);
+      s = m_text.Get(m_curs_y);
+      m_curs_x = s ? WDL_utf8_get_charlen(s->Get()) : 0;
+    break;
+  }
+
+  m_want_x=-1;
+  if (m_selecting) { setCursor(); m_select_x2=m_curs_x; m_select_y2=m_curs_y; draw(); }
+  setCursor();
+}
+
+void WDL_CursesEditor::onDeleteCommand(int c)
+{
+  const bool back = c == KEY_DEL_WORD_LEFT || c == KEY_DEL_LINE_START;
+
+  if (m_selecting && m_select_x1 == m_select_x2 && m_select_y1 == m_select_y2) m_selecting=0; // empty selection
+
+  if (!m_selecting)
+  {
+    const WDL_FastString *s = m_text.Get(m_curs_y);
+    if (!s) return;
+    const int linelen = WDL_utf8_get_charlen(s->Get());
+    if (m_curs_x > linelen) m_curs_x = linelen;
+
+    // at the edge of the line: join with the previous/next line
+    if (back && m_curs_x == 0)
+    {
+      if (m_curs_y > 0) WDL_CursesEditor::onChar(KEY_BACKSPACE);
+      return;
+    }
+
+    const int old_x = m_curs_x;
+    m_select_x1 = m_curs_x;
+    m_select_y1 = m_select_y2 = m_curs_y;
+    if (!back && m_curs_x == linelen)
+    {
+      const WDL_FastString *nl = m_text.Get(m_curs_y+1);
+      if (!nl) return;
+
+      // remove indentation of the next line, except for one space (same as KEY_DC)
+      const char *p = nl->Get();
+      int i = 0;
+      while ((p[i] == ' ' || p[i] == '\t') && (p[i+1] == ' ' || p[i+1] == '\t')) i++;
+      m_select_x2 = i;
+      m_select_y2++;
+    }
+    else
+    {
+      if (c == KEY_DEL_LINE_START) m_curs_x = 0;
+      else if (c == KEY_DEL_LINE_END) m_curs_x = linelen;
+      else moveCursorWord(back ? -1 : 1);
+      m_select_x2 = m_curs_x;
+      m_curs_x = old_x; // so that undo restores the cursor position
+    }
+    m_selecting = 1;
+  }
+
+  preSaveUndoState();
+  removeSelect();
+  m_want_x=-1;
+  draw();
+  saveUndoState();
+  setCursor();
+}
+
+bool WDL_CursesEditor::getSelectedLines(int *first, int *last)
+{
+  int y1 = m_curs_y, y2 = m_curs_y;
+  if (m_selecting)
+  {
+    int minx,maxx;
+    getselectregion(minx,y1,maxx,y2);
+    if (y2 > y1 && maxx <= 0) y2--; // selection ends before the first character of the last line
+  }
+  if (y1 < 0) y1 = 0;
+  if (y2 >= m_text.GetSize()) y2 = m_text.GetSize()-1;
+  *first = y1;
+  *last = y2;
+  return y1 <= y2;
+}
+
+void WDL_CursesEditor::deleteLines()
+{
+  int y1,y2;
+  if (!getSelectedLines(&y1,&y2)) return;
+
+  preSaveUndoState();
+  for (int y = y2; y >= y1; y --) m_text.Delete(y,true);
+  if (!m_text.GetSize()) m_text.Add(new WDL_FastString);
+
+  m_selecting=0;
+  m_curs_y = wdl_min(y1,m_text.GetSize()-1);
+  const WDL_FastString *s = m_text.Get(m_curs_y);
+  const int linelen = s ? WDL_utf8_get_charlen(s->Get()) : 0;
+  if (m_curs_x > linelen) m_curs_x = linelen;
+  draw();
+  saveUndoState();
+  setCursor();
+}
+
+void WDL_CursesEditor::moveLines(int dir)
+{
+  int y1,y2;
+  if (!getSelectedLines(&y1,&y2)) return;
+  if (dir < 0 ? y1 < 1 : y2 >= m_text.GetSize()-1) return;
+
+  preSaveUndoState();
+
+  // move the adjacent line to the other side
+  const int src = dir < 0 ? y1-1 : y2+1;
+  WDL_FastString *s = m_text.Get(src);
+  m_text.Delete(src);
+  m_text.Insert(dir < 0 ? y2 : y1,s);
+
+  m_curs_y += dir;
+  if (m_selecting)
+  {
+    m_select_y1 += dir;
+    m_select_y2 += dir;
+  }
+
+  // a selection ending at the start of the line after the moved lines can end up past the last line
+  const int lasty = m_text.GetSize()-1;
+  s = m_text.Get(lasty);
+  const int lastlen = s ? WDL_utf8_get_charlen(s->Get()) : 0;
+  if (m_curs_y > lasty) { m_curs_y = lasty; m_curs_x = lastlen; }
+  if (m_curs_y < 0) m_curs_y = 0;
+  if (m_selecting)
+  {
+    if (m_select_y1 > lasty) { m_select_y1 = lasty; m_select_x1 = lastlen; }
+    if (m_select_y2 > lasty) { m_select_y2 = lasty; m_select_x2 = lastlen; }
+  }
+
+  draw();
+  saveUndoState();
+  setCursor();
+}
+
 void WDL_CursesEditor::getLinesFromClipboard(WDL_FastString &buf, WDL_PtrList<const char> &lines)
 {
 #ifdef WDL_IS_FAKE_CURSES
@@ -2126,6 +2359,32 @@ int WDL_CursesEditor::onChar(int c)
     else rel=false;
     SwitchTab(idx,rel);
     return 1;
+  }
+  if (c == KEY_NEXT_TAB || c == KEY_PREV_TAB)
+  {
+    const int cnt = GetTabCount();
+    int idx = 0;
+    while (idx < cnt && GetTab(idx) != this) idx++;
+    if (cnt < 2 || idx >= cnt) return 0;
+    SwitchTab((idx + (c == KEY_NEXT_TAB ? 1 : cnt-1)) % cnt,false);
+    return 1;
+  }
+
+  if (c >= KEY_WORD_LEFT && c <= KEY_DOC_END)
+  {
+    onMoveCommand(c);
+    return 0;
+  }
+  if (c >= KEY_DEL_WORD_LEFT && c <= KEY_DEL_LINE_END)
+  {
+    onDeleteCommand(c);
+    return 0;
+  }
+  switch (c)
+  {
+    case KEY_DELETE_LINES: deleteLines(); return 0;
+    case KEY_MOVE_LINES_UP: moveLines(-1); return 0;
+    case KEY_MOVE_LINES_DOWN: moveLines(1); return 0;
   }
 
   if (c==KEY_DOWN || c==KEY_UP || c==KEY_PPAGE||c==KEY_NPAGE || c==KEY_RIGHT||c==KEY_LEFT||c==KEY_HOME||c==KEY_END)

@@ -1312,7 +1312,11 @@ WDL_DLGRET SX_Instance::WatchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
 void SX_Instance::switchToEditor(int which)
 {
   SX_Editor *e = m_editor_list.Get(m_editor_cur);
-  if (e) e->m_cursesCtx=NULL;
+  if (e)
+  {
+    if (e->m_suggestion_hwnd) DestroyWindow(e->m_suggestion_hwnd);
+    e->m_cursesCtx=NULL;
+  }
 
   if (which<0) which=0;
   else if (which >= m_editor_list.GetSize()) which=m_editor_list.GetSize()-1;

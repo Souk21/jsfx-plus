@@ -136,8 +136,63 @@ void __init_pair(win32CursesCtx *ctx, int pair, int fcolor, int bcolor)
 int *curses_win32_global_user_colortab;
 const char *curses_win32_global_font_face_name;
 
+#ifdef __APPLE__
+// returns ERR if not a macOS text editing shortcut
+static int xlateMacEditKey(WPARAM wParam, LPARAM lParam)
+{
+  const int mod = (int)lParam & (FCONTROL|FALT); // FCONTROL is the command key
+  if (lParam & FVIRTKEY)
+  {
+    if (mod == FCONTROL) switch (wParam)
+    {
+      case VK_LEFT: return KEY_LINE_START;
+      case VK_RIGHT: return KEY_LINE_END;
+      case VK_UP: return KEY_DOC_START;
+      case VK_DOWN: return KEY_DOC_END;
+      case VK_BACK: return KEY_DEL_LINE_START;
+      case VK_DELETE: return KEY_DEL_LINE_END;
+      case 'K':
+        if (lParam & FSHIFT) return KEY_DELETE_LINES;
+      break;
+    }
+    else if (mod == FALT) switch (wParam)
+    {
+      case VK_LEFT: return KEY_WORD_LEFT;
+      case VK_RIGHT: return KEY_WORD_RIGHT;
+      case VK_UP: return (lParam & FSHIFT) ? KEY_PARA_UP : KEY_MOVE_LINES_UP;
+      case VK_DOWN: return (lParam & FSHIFT) ? KEY_PARA_DOWN : KEY_MOVE_LINES_DOWN;
+      case VK_BACK: return KEY_DEL_WORD_LEFT;
+      case VK_DELETE: return KEY_DEL_WORD_RIGHT;
+    }
+  }
+
+  // FLWIN is the control key, command+tab is used by the system
+  if ((lParam & FVIRTKEY) && !mod && (lParam & FLWIN) && wParam == VK_TAB)
+    return (lParam & FSHIFT) ? KEY_PREV_TAB : KEY_NEXT_TAB;
+
+  if (!(lParam & FVIRTKEY) && !mod) switch (wParam)
+  {
+    // control+letter arrives as an ASCII control character
+    case 'A'-'A'+1: return KEY_LINE_START;
+    case 'B'-'A'+1: return KEY_LEFT;
+    case 'D'-'A'+1: return KEY_DC;
+    case 'E'-'A'+1: return KEY_LINE_END;
+    case 'F'-'A'+1: return KEY_RIGHT;
+    case 'K'-'A'+1: return KEY_DEL_LINE_END;
+    case 'N'-'A'+1: return KEY_DOWN;
+    case 'P'-'A'+1: return KEY_UP;
+  }
+  return ERR;
+}
+#endif
+
 static LRESULT xlateKey(int msg, WPARAM wParam, LPARAM lParam)
 {
+#ifdef __APPLE__
+  const int editkey = xlateMacEditKey(wParam,lParam);
+  if (editkey != ERR) return editkey;
+#endif
+
   if (msg == WM_KEYDOWN)
   {
 #ifndef _WIN32
@@ -186,6 +241,9 @@ static LRESULT xlateKey(int msg, WPARAM wParam, LPARAM lParam)
             case (32768|VK_RETURN): return VK_RETURN;
 #endif
     }
+
+    if (wParam == VK_TAB && (GetAsyncKeyState(VK_CONTROL)&0x8000) && !(GetAsyncKeyState(VK_MENU)&0x8000))
+      return (GetAsyncKeyState(VK_SHIFT)&0x8000) ? KEY_PREV_TAB : KEY_NEXT_TAB;
 
     switch (wParam)
     {
