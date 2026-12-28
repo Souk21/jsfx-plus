@@ -32,12 +32,17 @@ int WDL_CursesEditor::s_search_mode; // &1=case sensitive, &2=word. 5/6 = token 
 
 static WDL_FastString s_goto_line_buf;
 
-static const char *searchmode_desc(int mode)
+static const char *searchmode_desc(int mode) // for appending to a prompt
 {
-  if (mode == 4 || mode == 5) return (mode&1)  ? "TokenMatch":"tokenmatch";
-  return (mode&2) ?
-    ((mode&1) ? "WordMatch":"wordmatch") :
-    ((mode&1) ? "SubString":"substring");
+  switch (mode)
+  {
+    case 1: return " [match case]";
+    case 2: return " [whole word]";
+    case 3: return " [whole word, match case]";
+    case 4: return " [tokens]";
+    case 5: return " [tokens, match case]";
+  }
+  return "";
 }
 
 
@@ -78,6 +83,9 @@ WDL_CursesEditor::WDL_CursesEditor(void *cursesCtx)
   m_clean_undopos=0;
   m_nav_cnt=m_nav_pos=m_nav_numlines=0;
 
+  m_match_idx=-1;
+  m_search_anchor_x=m_search_anchor_y=0;
+  m_line_editor_edited=0;
 
   m_curpane=0;
   m_pane_div=1.0;
@@ -489,7 +497,12 @@ LRESULT WDL_CursesEditor::onMouseMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LP
       if (cy > LINES) cy=LINES;
       if (cy < 0) cy=0;
 
-      m_ui_state=UI_STATE_NORMAL; // any click clears the state
+      if (isLineEditing())
+      {
+        if (cy >= LINES-1) return 0; // clicked the prompt
+      }
+      else m_ui_state=UI_STATE_NORMAL; // any click clears the state
+
       s_mousedown[0]=cx;
       s_mousedown[1]=cy;
 
@@ -544,6 +557,8 @@ LRESULT WDL_CursesEditor::onMouseMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LP
         }
         return 0;
       }
+
+      m_ui_state=UI_STATE_NORMAL; // scrolling leaves prompts open, other clicks close them
 
       int ox=m_curs_x , oy=m_curs_y;
       if (m_selecting && ox == m_select_x2 && oy == m_select_y2)
@@ -868,7 +883,12 @@ void WDL_CursesEditor::draw_status_state()
 
   int len=strlen(str);
   int x=COLS-len-1;
-  if (line == getMessageLine() && isMessageVisible() &&
+  if (line == LINES-1 && isLineEditing())
+  {
+    m_status_lastlen=0;
+    len=0;
+  }
+  else if (line == getMessageLine() && isMessageVisible() &&
       (m_info_expanded == INFO_MESSAGE || WDL_utf8_get_charlen(m_message.Get()) >= x))
   {
     // don't draw over the message
@@ -899,6 +919,12 @@ void WDL_CursesEditor::draw_status_state()
 
   attrset(0);
   bkgdset(0);  
+
+  if (isLineEditing())
+  {
+    drawLineEditor();
+    return;
+  }
 
   const int col=getCursorColumn();
   line=m_curs_y+paney[m_curpane]-m_paneoffs_y[m_curpane];
@@ -977,6 +1003,7 @@ void WDL_CursesEditor::setCursor(int isVscroll, double ycenter)
   if (redraw) draw();
 
   draw_status_state();
+  if (isLineEditing()) return; // the terminal cursor is in the prompt
 
   y += paney[m_curpane];
   move(y, getCursorColumn());
@@ -1171,9 +1198,28 @@ void WDL_CursesEditor::getselectregion(int &minx, int &miny, int &maxx, int &max
     }
 }
 
+void WDL_CursesEditor::drawLineMatches(int y, int line_n, const char *p)
+{
+  if (m_ui_state != UI_STATE_SEARCH && m_ui_state != UI_STATE_REPLACE) return;
+
+  WDL_TypedBuf<searchMatch> list;
+  getLineMatches(line_n,&list);
+  attrset(COLOR_SEARCHMATCH);
+  for (int i = 0; i < list.GetSize(); i ++)
+  {
+    const int x1 = wdl_max(list.Get()[i].x1,m_offs_x), x2 = wdl_min(list.Get()[i].x2,m_offs_x+COLS);
+    if (x1 >= m_offs_x+COLS) break;
+    if (x2 <= x1) continue;
+    const char *str = p + WDL_utf8_charpos_to_bytepos(p,x1);
+    mvaddnstr(y,x1-m_offs_x,str,WDL_utf8_charpos_to_bytepos(str,x2-x1));
+  }
+  attrset(A_NORMAL);
+}
+
 void WDL_CursesEditor::doDrawString(int y, int line_n, const char *p, int *c_comment_state)
 {
   draw_line_highlight(y,p,c_comment_state, line_n);
+  drawLineMatches(y,line_n,p);
 
   if (m_selecting)
   {
@@ -1234,6 +1280,16 @@ void WDL_CursesEditor::draw(int lineidx)
 
   CURSES_INSTANCE->scrollbar_topmargin = m_top_margin;
   CURSES_INSTANCE->scrollbar_botmargin = m_bottom_margin;
+
+  {
+    // normal text, with a background between the normal and selection backgrounds
+    const int fg = CURSES_INSTANCE->colortab[A_NORMAL][0], bg = CURSES_INSTANCE->colortab[A_NORMAL][1];
+    const int sel = CURSES_INSTANCE->colortab[COLOR_SELECTION][1];
+    init_pair(COLOR_SEARCHMATCH>>NUM_ATTRBITS,fg,
+      RGB((GetRValue(bg)*3+GetRValue(sel)*2)/5,
+          (GetGValue(bg)*3+GetGValue(sel)*2)/5,
+          (GetBValue(bg)*3+GetBValue(sel)*2)/5));
+  }
 #endif
 
   attrset(A_NORMAL);
@@ -1297,7 +1353,11 @@ void WDL_CursesEditor::draw(int lineidx)
   attrset(COLOR_BOTTOMLINE);
   bkgdset(COLOR_BOTTOMLINE);
 
-  if (m_bottom_margin>0)
+  if (isLineEditing())
+  {
+    drawLineEditor();
+  }
+  else if (m_bottom_margin>0)
   {
     move(LINES-1, 0);
 #define BOLD(x) { attrset(COLOR_BOTTOMLINE|A_BOLD); addstr(x); attrset(COLOR_BOTTOMLINE&~A_BOLD); }
@@ -1694,6 +1754,111 @@ static const char *ellipsify(const char *str, char *buf, int bufsz)
   return buf;
 }
 
+void WDL_CursesEditor::getLineMatches(int line, WDL_TypedBuf<searchMatch> *list)
+{
+  const WDL_FastString *tl = m_text.Get(line);
+  if (!tl || !m_search_string.GetLength()) return;
+
+  const char *p = tl->Get();
+  int startx = 0, bpos = 0, cpos = 0;
+  while (startx < tl->GetLength())
+  {
+    int matchlen = 0;
+    const int bytepos = search_line(m_search_string.Get(),tl,startx,false,&matchlen);
+    if (bytepos < 0 || matchlen < 1) break;
+
+    searchMatch m;
+    m.y = line;
+    m.x1 = cpos + WDL_utf8_bytepos_to_charpos(p+bpos,bytepos-bpos);
+    m.x2 = m.x1 + WDL_utf8_bytepos_to_charpos(p+bytepos,matchlen);
+    list->Add(m);
+
+    startx = bpos = bytepos + matchlen;
+    cpos = m.x2;
+  }
+}
+
+void WDL_CursesEditor::updateMatches()
+{
+  m_matches.Resize(0,false);
+  for (int line = 0; line < m_text.GetSize(); line ++) getLineMatches(line,&m_matches);
+
+  m_match_idx = -1;
+  if (m_selecting && m_select_y1 == m_select_y2)
+  {
+    const int x1 = wdl_min(m_select_x1,m_select_x2), x2 = wdl_max(m_select_x1,m_select_x2);
+    for (int i = 0; i < m_matches.GetSize() && m_match_idx < 0; i ++)
+    {
+      const searchMatch *m = m_matches.Get()+i;
+      if (m->y == m_select_y1 && m->x1 == x1 && m->x2 == x2) m_match_idx = i;
+    }
+  }
+}
+
+void WDL_CursesEditor::selectMatch(int idx)
+{
+  if (WDL_NOT_NORMALLY(idx < 0 || idx >= m_matches.GetSize())) return;
+  const searchMatch m = m_matches.Get()[idx];
+  m_match_idx = idx;
+
+  m_select_y1=m_select_y2=m_curs_y=m.y;
+  m_select_x1=m.x1;
+  m_select_x2=m.x2;
+  m_selecting=1;
+  m_want_x=-1;
+
+  int paney[2], paneh[2];
+  GetPaneDims(paney, paneh);
+  const int y = m_curs_y-m_paneoffs_y[m_curpane];
+
+  // make sure the end is on screen
+  m_offs_x = 0;
+  m_curs_x = m_select_x2 + COLS/4;
+  setCursor(0,y >= 0 && y < paneh[m_curpane] ? -1.0 : 0.5);
+
+  m_curs_x = m_select_x1;
+}
+
+void WDL_CursesEditor::onSearchChanged()
+{
+  updateMatches();
+
+  const int cnt = m_matches.GetSize();
+  if (cnt)
+  {
+    const searchMatch *list = m_matches.Get();
+    int idx = 0;
+    while (idx < cnt && (list[idx].y < m_search_anchor_y ||
+                         (list[idx].y == m_search_anchor_y && list[idx].x1 < m_search_anchor_x))) idx++;
+    selectMatch(idx < cnt ? idx : 0);
+  }
+  else
+  {
+    // go back to where the search started
+    m_selecting = 0;
+    m_curs_x = m_search_anchor_x;
+    m_curs_y = m_search_anchor_y;
+  }
+  draw();
+  setCursor();
+}
+
+void WDL_CursesEditor::openSearch(uiState state)
+{
+  m_ui_state = state;
+  m_search_anchor_x = m_curs_x;
+  m_search_anchor_y = m_curs_y;
+  if (m_selecting)
+  {
+    int maxx, maxy;
+    getselectregion(m_search_anchor_x,m_search_anchor_y,maxx,maxy);
+  }
+  updateMatches();
+  run_line_editor(0,state == UI_STATE_REPLACE ? &m_replace_string : &m_search_string);
+  draw(); // highlights matches
+  draw_status_state();
+}
+
 void WDL_CursesEditor::runSearch(bool backwards, bool replaceAll)
 {
   char buf[512];
@@ -1715,7 +1880,7 @@ void WDL_CursesEditor::runSearch(bool backwards, bool replaceAll)
       {
         int matchlen=0;
         int bytepos = search_line(m_search_string.Get(),tl, startx, false, &matchlen);
-        if (bytepos < 0) break;
+        if (bytepos < 0 || matchlen < 1) break;
 
         int tbp, cursx_bytepos = -1, selx1_bytepos=-1, selx2_bytepos=-1;
 #define PRECHK_PAIR(py, px, bpv) \
@@ -1751,41 +1916,41 @@ void WDL_CursesEditor::runSearch(bool backwards, bool replaceAll)
   }
   else if (m_search_string.GetLength())
   {
+    updateMatches();
+    const int cnt = m_matches.GetSize();
+    const searchMatch *list = m_matches.Get();
     char elbuf[50];
-    const int numlines = m_text.GetSize();
-    if (numlines) for (int y = 0; y <= numlines; y ++)
+    const char *str = ellipsify(m_search_string.Get(),elbuf,sizeof(elbuf));
+    if (cnt)
     {
-      int line = m_curs_y + (backwards ? -y : y), wrapflag=0;
-      if (line >= numlines) { line -= numlines; wrapflag = 1; }
-      else if (line < 0) { line += numlines; wrapflag = 1; }
+      int minx = m_curs_x, miny = m_curs_y, maxx = m_curs_x, maxy = m_curs_y;
+      if (m_selecting) getselectregion(minx,miny,maxx,maxy);
 
-      WDL_FastString *tl = m_text.Get(line);
-      if (WDL_NOT_NORMALLY(!tl)) continue;
-
-      const int startx = y==0 ? (backwards ? m_curs_x-1 : m_curs_x+1) : (backwards ? tl->GetLength()-1 : 0);
-      if (backwards && startx<0) continue;
-
-      int matchlen=0;
-      int bytepos = search_line(m_search_string.Get(),tl, startx > 0 ? WDL_utf8_charpos_to_bytepos(tl->Get(),startx) : 0, backwards, &matchlen);
-      if (bytepos >= 0)
+      int idx;
+      bool wrapped = false;
+      if (backwards)
       {
-        m_select_y1=m_select_y2=m_curs_y=line;
-        m_select_x1=m_curs_x=WDL_utf8_bytepos_to_charpos(tl->Get(),bytepos);
-        m_select_x2=WDL_utf8_bytepos_to_charpos(tl->Get(),bytepos+matchlen);
-        m_selecting=1;
-
-        // make sure the end is on screen
-        m_offs_x = 0;
-        m_curs_x = wdl_max(m_select_x1,m_select_x2) + COLS/4;
-        setCursor();
-
-        m_curs_x = m_select_x1;
-        snprintf(buf,sizeof(buf),"Found @ Line %d Col %d %s'%s' (Shift+)F3|" CONTROL_KEY_NAME "+G:(prev)next",m_curs_y+1,m_curs_x+1,wrapflag?"(wrapped) ":"",ellipsify(m_search_string.Get(),elbuf,sizeof(elbuf)));
-        break;
+        // last match ending before the cursor or selection
+        idx = cnt-1;
+        while (idx >= 0 && (list[idx].y > miny || (list[idx].y == miny && list[idx].x2 > minx))) idx--;
+        if (idx < 0) { idx = cnt-1; wrapped = true; }
       }
+      else
+      {
+        // first match starting after the cursor or selection
+        idx = 0;
+        while (idx < cnt && (list[idx].y < maxy || (list[idx].y == maxy && list[idx].x1 < maxx))) idx++;
+        if (idx >= cnt) { idx = 0; wrapped = true; }
+      }
+      selectMatch(idx);
+      m_search_anchor_x = m_curs_x;
+      m_search_anchor_y = m_curs_y;
+      snprintf(buf,sizeof(buf),"'%s' %d of %d%s  (Shift+)F3|" CONTROL_KEY_NAME "+G:(prev)next",str,idx+1,cnt,wrapped?" (wrapped)":"");
     }
-    if (!buf[0])
-      snprintf(buf,sizeof(buf),"%s '%s' not found",searchmode_desc(s_search_mode),ellipsify(m_search_string.Get(),elbuf,sizeof(elbuf)));
+    else
+      snprintf(buf,sizeof(buf),"'%s'%s not found",str,searchmode_desc(s_search_mode));
+
+    if (isLineEditing()) buf[0]=0; // the prompt displays the results
   }
 
   draw();
@@ -2222,15 +2387,31 @@ void WDL_CursesEditor::run_line_editor(int c, WDL_FastString *fs)
       draw_top_line();
     break;
     case 27:
+      m_ui_state=UI_STATE_NORMAL;
       draw();
       setCursor();
-      // fallthrough
+    return;
     case '\r': case '\n':
       m_ui_state=UI_STATE_NORMAL;
     return;
+    case KEY_LEFT:
+    case KEY_RIGHT:
+    case KEY_END:
+    case KEY_LINE_END:
+      m_line_editor_edited=true; // deselect, to add to the existing text
+    break;
+    case 'A'-'A'+1:
+      m_line_editor_edited=false;
+    break;
     case KEY_BACKSPACE:
       if (!fs->GetLength()) return;
 
+      if (!m_line_editor_edited)
+      {
+        fs->Set("");
+        m_line_editor_edited=true;
+      }
+      else
       {
         const char *p = fs->Get();
         for (int x = 0;;)
@@ -2244,6 +2425,22 @@ void WDL_CursesEditor::run_line_editor(int c, WDL_FastString *fs)
           }
           x+=sz;
         }
+      }
+    break;
+    case KEY_DEL_WORD_LEFT:
+    case KEY_DEL_LINE_START:
+      if (!fs->GetLength()) return;
+      {
+        int x = 0;
+        if (c == KEY_DEL_WORD_LEFT && m_line_editor_edited)
+        {
+          const char *p = fs->Get();
+          x = fs->GetLength();
+          while (x > 0 && !isWordByte(p[x-1])) x--;
+          while (x > 0 && isWordByte(p[x-1])) x--;
+        }
+        fs->SetLen(x);
+        m_line_editor_edited=true;
       }
     break;
     case KEY_IC:
@@ -2276,7 +2473,7 @@ void WDL_CursesEditor::run_line_editor(int c, WDL_FastString *fs)
       }
     break;
     default:
-      if (!VALIDATE_TEXT_CHAR(c)) return;
+      if (!VALIDATE_TEXT_CHAR(c) || c < 32) return;
 
       if (!m_line_editor_edited) fs->Set("");
       m_line_editor_edited=true;
@@ -2285,30 +2482,78 @@ void WDL_CursesEditor::run_line_editor(int c, WDL_FastString *fs)
     break;
   }
 
-  const char *search_help = COLS > 70 ? " (Up/Down:mode " CONTROL_KEY_NAME "+R:replace ESC:cancel)" :
-                            COLS > 40 ? "(U/D:mode " CONTROL_KEY_NAME "+R:repl)" :
-                            "";
-  char elbuf[50];
+  drawLineEditor();
+}
+
+void WDL_CursesEditor::drawLineEditor()
+{
+  char prompt[256], count[64], elbuf[50];
+  const char *help = "";
+  const WDL_FastString *fs = &m_search_string;
+  count[0]=0;
   switch (m_ui_state)
   {
     case UI_STATE_REPLACE:
-      snprintf(tmp,sizeof(tmp),"Replace all (%s) '%s': ",searchmode_desc(s_search_mode),ellipsify(m_search_string.Get(),elbuf,sizeof(elbuf)));
+      snprintf(prompt,sizeof(prompt),"Replace all '%s'%s with: ",ellipsify(m_search_string.Get(),elbuf,sizeof(elbuf)),searchmode_desc(s_search_mode));
+      help = "Enter:replace all Up/Down:mode ESC:cancel";
+      fs = &m_replace_string;
     break;
     case UI_STATE_SEARCH:
-      snprintf(tmp,sizeof(tmp),"Find %s%s: ",searchmode_desc(s_search_mode), search_help);
+      snprintf(prompt,sizeof(prompt),"Find%s: ",searchmode_desc(s_search_mode));
+      help = "(Shift+)Enter:(prev)next Up/Down:mode " CONTROL_KEY_NAME "+R:replace ESC:close";
     break;
     case UI_STATE_GOTO_LINE:
-      lstrcpyn_safe(tmp, "Go to line (ESC:cancel): ",sizeof(tmp));
+      lstrcpyn_safe(prompt,"Go to line (ESC:cancel): ",sizeof(prompt));
+      fs = &s_goto_line_buf;
     break;
     default:
     return;
   }
 
+  const int cnt = m_matches.GetSize();
+  if (m_ui_state != UI_STATE_GOTO_LINE && m_search_string.GetLength())
+  {
+    if (!cnt) lstrcpyn_safe(count,"No results",sizeof(count));
+    else if (m_ui_state == UI_STATE_REPLACE) snprintf(count,sizeof(count),"%d match%s",cnt,cnt==1?"":"es");
+    else if (m_match_idx >= 0) snprintf(count,sizeof(count),"%d of %d",m_match_idx+1,cnt);
+    else snprintf(count,sizeof(count),"? of %d",cnt);
+  }
+
+  const int line = LINES-1, w = COLS;
+  const int prompt_len = WDL_utf8_get_charlen(prompt), text_len = WDL_utf8_get_charlen(fs->Get());
+  const int count_len = (int)strlen(count), help_len = (int)strlen(help);
+
   attrset(COLOR_MESSAGE);
   bkgdset(COLOR_MESSAGE);
-  mvaddstr(LINES-1,0,tmp);
-  addstr(fs->Get());
+  move(line,0);
   clrtoeol();
+
+  // right side, whatever there's room for
+  int right = w-1;
+  if (help_len && prompt_len + text_len + count_len + help_len + 6 <= right)
+  {
+    right -= help_len;
+    mvaddstr(line,right,help);
+    right -= 2;
+  }
+  if (count_len && prompt_len + count_len + 10 <= right)
+  {
+    right -= count_len;
+    if (!cnt) attrset(SYNTAX_ERROR);
+    mvaddstr(line,right,count);
+    attrset(COLOR_MESSAGE);
+    right -= 2;
+  }
+
+  mvaddstr(line,0,prompt);
+
+  // if the text is too long, show the end of it
+  const int maxlen = wdl_max(right-prompt_len,1);
+  const char *text = fs->Get();
+  if (text_len > maxlen) text += WDL_utf8_charpos_to_bytepos(text,text_len-maxlen);
+  if (!m_line_editor_edited) attrset(COLOR_BOTTOMLINE); // selected, typing replaces it
+  addstr(text);
+
   attrset(0);
   bkgdset(0);
 }
@@ -2373,16 +2618,41 @@ int WDL_CursesEditor::onChar(int c)
     case UI_STATE_SEARCH:
     case UI_STATE_REPLACE:
       {
-        uiState chgstate = c == 1+'R'-'A' ? UI_STATE_REPLACE : c == 1+'F'-'A' ? UI_STATE_SEARCH : UI_STATE_NORMAL;
-        if (chgstate != UI_STATE_NORMAL)
+        if (c == KEY_F3 || c == 1+'G'-'A' || (m_ui_state == UI_STATE_SEARCH && (c == '\r' || c == '\n')))
         {
-          if (chgstate == UI_STATE_REPLACE && !m_search_string.GetLength()) chgstate = UI_STATE_SEARCH;
-          c = m_ui_state == chgstate ? 27 : 0;
-          m_ui_state = chgstate;
+          if (m_search_string.GetLength()) runSearch(SHIFT_KEY_DOWN != 0, false);
+          return 0;
         }
+
+        const int old_mode = s_search_mode;
+        WDL_FastString old_search(m_search_string.Get());
+
+        if (c == 1+'F'-'A')
+        {
+          m_ui_state = UI_STATE_SEARCH;
+          c = 0;
+        }
+        else if (c == 1+'R'-'A')
+        {
+          if (!m_search_string.GetLength()) return 0;
+          c = m_ui_state == UI_STATE_REPLACE ? 27 : 0;
+          m_ui_state = UI_STATE_REPLACE;
+        }
+        else if (c == KEY_FIND_TOGGLE_CASE)
+        {
+          s_search_mode ^= 1;
+          c = -1;
+        }
+        else if (c == KEY_FIND_TOGGLE_WORD)
+        {
+          s_search_mode = s_search_mode >= 4 ? ((s_search_mode&1)|2) : (s_search_mode^2);
+          c = -1;
+        }
+
         const bool is_replace = m_ui_state == UI_STATE_REPLACE;
         run_line_editor(c,is_replace ? &m_replace_string : &m_search_string);
         if (c == '\r' || c == '\n') runSearch(false, is_replace);
+        else if (s_search_mode != old_mode || strcmp(old_search.Get(),m_search_string.Get())) onSearchChanged();
       }
     return 0;
     case UI_STATE_GOTO_LINE:
@@ -2971,8 +3241,7 @@ int WDL_CursesEditor::onChar(int c)
       }
       else
       {
-        m_ui_state=c == 'R'-'A'+1 ? UI_STATE_REPLACE : UI_STATE_SEARCH;
-        run_line_editor(0,m_ui_state == UI_STATE_REPLACE ? &m_replace_string : &m_search_string);
+        openSearch(c == 'R'-'A'+1 ? UI_STATE_REPLACE : UI_STATE_SEARCH);
       }
     }
   break;

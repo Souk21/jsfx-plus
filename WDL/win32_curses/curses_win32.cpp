@@ -168,6 +168,8 @@ static int xlateMacEditKey(WPARAM wParam, LPARAM lParam)
     {
       case VK_LEFT: return KEY_NAV_BACK;
       case VK_RIGHT: return KEY_NAV_FORWARD;
+      case 'C': return KEY_FIND_TOGGLE_CASE;
+      case 'W': return KEY_FIND_TOGGLE_WORD;
     }
   }
 
@@ -323,7 +325,7 @@ static void m_reinit_framebuffer(win32CursesCtx *ctx)
     if (tab)
     {
       ctx->user_colortab_lastfirstval=tab[0];
-      for (int x=0;x<COLOR_PAIRS;x++) __init_pair(ctx,x,tab[x*2],tab[x*2+1]);
+      for (int x=0;x<USER_COLOR_PAIRS;x++) __init_pair(ctx,x,tab[x*2],tab[x*2+1]);
     }
 }
 #ifndef WM_MOUSEWHEEL

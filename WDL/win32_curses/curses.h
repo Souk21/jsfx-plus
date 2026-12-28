@@ -58,7 +58,8 @@
 #define A_NORMAL 0
 #define A_BOLD 1
 #define COLOR_PAIR(x) ((x)<<NUM_ATTRBITS)
-#define COLOR_PAIRS 16
+#define COLOR_PAIRS 64 // must be a power of two
+#define USER_COLOR_PAIRS 16 // size of user_colortab, the other pairs are up to the user of the context
 #define NUM_ATTRBITS 1
 
 #define WIN32_CURSES_CURSOR_TYPE_VERTBAR 0
@@ -242,6 +243,9 @@ enum
   KEY_NEXT_TAB,
   KEY_PREV_TAB,
 
+  // while the find prompt is open
+  KEY_FIND_TOGGLE_CASE,
+  KEY_FIND_TOGGLE_WORD,
 };
 
 #endif

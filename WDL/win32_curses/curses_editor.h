@@ -3,6 +3,7 @@
 
 #include "../wdlstring.h"
 #include "../ptrlist.h"
+#include "../heapbuf.h"
 #include "../destroycheck.h"
 #include "curses.h"
 #include <time.h>
@@ -54,6 +55,7 @@ public:
     COLOR_MESSAGE = COLOR_PAIR(12),
     COLOR_TOPLINE = COLOR_PAIR(13),
     SYNTAX_FUNC2 = COLOR_PAIR(14),
+    COLOR_SEARCHMATCH = COLOR_PAIR(16), // set in draw()
 #else
     SYNTAX_REGVAR = COLOR_PAIR(4),
     SYNTAX_KEYWORD = COLOR_PAIR(4),
@@ -63,6 +65,7 @@ public:
 
     COLOR_MESSAGE = COLOR_PAIR(2),
     SYNTAX_FUNC2 = COLOR_PAIR(7),
+    COLOR_SEARCHMATCH = COLOR_PAIR(2),
 #endif
     COLOR_BOTTOMLINE = COLOR_PAIR(1),
     COLOR_SELECTION = COLOR_PAIR(2),
@@ -77,6 +80,16 @@ public:
 protected:
   class refcntString;
   class editUndoRec;
+
+  enum uiState {
+    UI_STATE_NORMAL=0,
+    UI_STATE_MESSAGE, 
+    UI_STATE_SEARCH,
+    UI_STATE_REPLACE,
+    UI_STATE_GOTO_LINE,
+    UI_STATE_SAVE_AS_NEW,
+    UI_STATE_SAVE_ON_CLOSE
+  };
 
   void loadLines(FILE* fh);
   void getLinesFromClipboard(WDL_FastString &buf, WDL_PtrList<const char> &lines);
@@ -125,6 +138,17 @@ protected:
   
   virtual int search_line(const char *str, const WDL_FastString *line, int startpos, bool backwards, int *match_len); // returns offset of next match, or -1 if none
   void runSearch(bool backwards, bool replaceAll);
+
+  struct searchMatch { int y, x1, x2; }; // in characters
+  WDL_TypedBuf<searchMatch> m_matches; // as of the last updateMatches()
+  int m_match_idx; // index in m_matches of the selected match, or -1
+  int m_search_anchor_x, m_search_anchor_y; // typing in the find prompt finds the first match from here
+  void getLineMatches(int line, WDL_TypedBuf<searchMatch> *list); // adds to list, matches don't overlap
+  void updateMatches();
+  void selectMatch(int idx);
+  void onSearchChanged(); // search string or mode was edited
+  void openSearch(uiState state);
+  void drawLineMatches(int y, int line_n, const char *p);
 
   void indentSelect(int amt);
   void removeSelect();
@@ -193,15 +217,6 @@ protected:
   int m_undoStack_pos;
   int m_clean_undopos;
   
-  enum uiState {
-    UI_STATE_NORMAL=0,
-    UI_STATE_MESSAGE, 
-    UI_STATE_SEARCH,
-    UI_STATE_REPLACE,
-    UI_STATE_GOTO_LINE,
-    UI_STATE_SAVE_AS_NEW,
-    UI_STATE_SAVE_ON_CLOSE
-  };
   uiState m_ui_state; 
 
   int m_selecting;
@@ -228,6 +243,8 @@ protected:
 
   int m_line_editor_edited;
   void run_line_editor(int c, WDL_FastString *fs);
+  bool isLineEditing() const { return m_ui_state == UI_STATE_SEARCH || m_ui_state == UI_STATE_REPLACE || m_ui_state == UI_STATE_GOTO_LINE; }
+  void drawLineEditor(); // leaves the terminal cursor at the end of the text
   WDL_FastString m_search_string, m_replace_string;
 
 public:
