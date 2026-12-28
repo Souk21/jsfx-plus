@@ -136,6 +136,19 @@ protected:
   void deleteLines();
   void moveLines(int dir); // -1 or 1
 
+  // cursor position history
+  struct navPos
+  {
+    int x, y; // follows the cursor while this is the current entry
+    int start_x, start_y; // line where this entry was added, and last cursor column there
+  };
+  enum { NAV_MAX=64, NAV_LINE_DIST=10 };
+  navPos m_nav[NAV_MAX];
+  int m_nav_cnt, m_nav_pos;
+  int m_nav_numlines; // m_text.GetSize() as of the last navLinesChanged()
+  void navUpdate(); // call after the cursor might have moved
+  void navLinesChanged(); // call after an edit, keeps history on the same text when lines are added/removed
+  void navigate(int dir); // -1 or 1
   void getselectregion(int &minx, int &miny, int &maxx, int &maxy);
   void doDrawString(int y, int line_n, const char *p, int *c_comment_state);
 

@@ -76,6 +76,8 @@ WDL_CursesEditor::WDL_CursesEditor(void *cursesCtx)
   m_want_x=-1;
   m_undoStack_pos=-1;
   m_clean_undopos=0;
+  m_nav_cnt=m_nav_pos=m_nav_numlines=0;
+
 
   m_curpane=0;
   m_pane_div=1.0;
@@ -727,6 +729,8 @@ int WDL_CursesEditor::reload_file(bool clearundo)
     m_text.Empty(true);
     loadLines(fh);
     fclose(fh);
+
+    navLinesChanged();
 
     return 0;
   }
@@ -2039,6 +2043,100 @@ void WDL_CursesEditor::moveLines(int dir)
   setCursor();
 }
 
+void WDL_CursesEditor::navUpdate()
+{
+  if (m_ui_state == UI_STATE_SEARCH) return; // only add where the search ended up
+
+#ifdef WDL_IS_FAKE_CURSES
+  // wait for mouse selection to finish
+  if (CURSES_INSTANCE && CURSES_INSTANCE->m_hwnd && GetCapture() == CURSES_INSTANCE->m_hwnd) return;
+#endif
+
+  if (m_nav_cnt > 0)
+  {
+    navPos *cur = m_nav + m_nav_pos;
+    if (cur->x == m_curs_x && cur->y == m_curs_y) return;
+
+    const bool jumped = abs(m_curs_y - cur->y) > 1;
+    if (!jumped && abs(m_curs_y - cur->start_y) < NAV_LINE_DIST)
+    {
+      cur->x = m_curs_x;
+      cur->y = m_curs_y;
+      if (m_curs_y == cur->start_y) cur->start_x = m_curs_x;
+      return;
+    }
+
+    if (!jumped)
+    {
+      // gradually moved away, go back to where that started
+      cur->x = cur->start_x;
+      cur->y = cur->start_y;
+    }
+
+    m_nav_cnt = m_nav_pos+1;
+    if (m_nav_cnt >= NAV_MAX)
+    {
+      m_nav_cnt = NAV_MAX-1;
+      memmove(m_nav,m_nav+1,m_nav_cnt*sizeof(m_nav[0]));
+    }
+  }
+
+  m_nav_pos = m_nav_cnt++;
+  navPos *p = m_nav + m_nav_pos;
+  p->x = p->start_x = m_curs_x;
+  p->y = p->start_y = m_curs_y;
+}
+
+static void adjustNavLine(int *y, int curs_y, int delta)
+{
+  // after inserting lines the cursor is at the end of them, after removing lines it is where they were
+  if (delta > 0)
+  {
+    if (*y > curs_y - delta) *y += delta;
+  }
+  else if (*y > curs_y) *y = wdl_max(*y + delta, curs_y);
+}
+
+void WDL_CursesEditor::navLinesChanged()
+{
+  const int delta = m_text.GetSize() - m_nav_numlines;
+  m_nav_numlines = m_text.GetSize();
+  if (delta) for (int i = 0; i < m_nav_cnt; i ++)
+  {
+    adjustNavLine(&m_nav[i].y,m_curs_y,delta);
+    adjustNavLine(&m_nav[i].start_y,m_curs_y,delta);
+  }
+}
+
+void WDL_CursesEditor::navigate(int dir)
+{
+  navUpdate();
+
+  const int pos = m_nav_pos + dir;
+  if (pos < 0 || pos >= m_nav_cnt)
+  {
+    draw_message(dir < 0 ? "No previous cursor position" : "No next cursor position");
+    return;
+  }
+
+  m_nav_pos = pos;
+  navPos *p = m_nav + pos;
+  m_curs_y = wdl_clamp(p->y,0,wdl_max(m_text.GetSize()-1,0));
+  const WDL_FastString *s = m_text.Get(m_curs_y);
+  m_curs_x = wdl_clamp(p->x,0,s ? WDL_utf8_get_charlen(s->Get()) : 0);
+  p->x = p->start_x = m_curs_x;
+  p->y = p->start_y = m_curs_y;
+
+  m_selecting=0;
+  m_want_x=-1;
+  draw();
+
+  int paney[2], paneh[2];
+  GetPaneDims(paney, paneh);
+  const int y = m_curs_y-m_paneoffs_y[m_curpane];
+  setCursor(0,y >= 0 && y < paneh[m_curpane] ? -1.0 : 0.5);
+}
+
 void WDL_CursesEditor::getLinesFromClipboard(WDL_FastString &buf, WDL_PtrList<const char> &lines)
 {
 #ifdef WDL_IS_FAKE_CURSES
@@ -2385,6 +2483,8 @@ int WDL_CursesEditor::onChar(int c)
     case KEY_DELETE_LINES: deleteLines(); return 0;
     case KEY_MOVE_LINES_UP: moveLines(-1); return 0;
     case KEY_MOVE_LINES_DOWN: moveLines(1); return 0;
+    case KEY_NAV_BACK: navigate(-1); return 0;
+    case KEY_NAV_FORWARD: navigate(1); return 0;
   }
 
   if (c==KEY_DOWN || c==KEY_UP || c==KEY_PPAGE||c==KEY_NPAGE || c==KEY_RIGHT||c==KEY_LEFT||c==KEY_HOME||c==KEY_END)
@@ -3432,6 +3532,7 @@ void WDL_CursesEditor::saveUndoState()
   }
   m_undoStack_pos++;
   m_undoStack.Add(rec);
+  navLinesChanged();
 }
 
 void WDL_CursesEditor::loadUndoState(editUndoRec *rec, int idx)
@@ -3450,12 +3551,15 @@ void WDL_CursesEditor::loadUndoState(editUndoRec *rec, int idx)
 
   m_paneoffs_y[m_curpane]=rec->m_curpaneoffs_y[idx];
   m_selecting=false;
+  navLinesChanged();
 }
 
 
 void WDL_CursesEditor::RunEditor()
 {
   WDL_DestroyCheck chk(&destroy_check);
+
+  navUpdate(); // mouse clicks etc
 
   int x;
   for(x=0;x<16;x++)
@@ -3472,6 +3576,7 @@ void WDL_CursesEditor::RunEditor()
     }
 
     if (onChar(thischar)) break;
+    if (chk.isOK()) navUpdate();
   }
 }
 

@@ -164,6 +164,11 @@ static int xlateMacEditKey(WPARAM wParam, LPARAM lParam)
       case VK_BACK: return KEY_DEL_WORD_LEFT;
       case VK_DELETE: return KEY_DEL_WORD_RIGHT;
     }
+    else if (mod == (FCONTROL|FALT)) switch (wParam)
+    {
+      case VK_LEFT: return KEY_NAV_BACK;
+      case VK_RIGHT: return KEY_NAV_FORWARD;
+    }
   }
 
   // FLWIN is the control key, command+tab is used by the system

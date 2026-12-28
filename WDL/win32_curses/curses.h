@@ -234,6 +234,10 @@ enum
   KEY_MOVE_LINES_UP,
   KEY_MOVE_LINES_DOWN,
 
+  // cursor position history
+  KEY_NAV_BACK,
+  KEY_NAV_FORWARD,
+
   // cycle through tabs
   KEY_NEXT_TAB,
   KEY_PREV_TAB,
