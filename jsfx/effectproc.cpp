@@ -1475,11 +1475,18 @@ const char *SX_Instance::GetStringForIndex(EEL_F idx, WDL_FastString **p, bool i
   }
   return m_eel_string_state->GetStringForIndex(idx,p,is_for_write);
 }
-const char *SX_Instance::EnumerateNamedStrings(int idx, const char **name) // called by IDE watch
+const char *SX_Instance::EnumerateNamedStrings(int idx, const char **name, int *lenOut) // called by IDE watch and live server
 {
   *name = NULL;
   WDL_FastString *fs = m_eel_string_state->m_named_strings.Get(m_eel_string_state->m_named_strings_names.Enumerate(idx,name) - EEL_STRING_NAMED_BASE);
+  if (lenOut) *lenOut = fs ? fs->GetLength() : 0;
   return (*name && fs) ? fs->Get() : NULL;
+}
+const char *SX_Instance::GetUserString(int idx, int *lenOut) const
+{
+  const WDL_FastString *fs = idx >= 0 && idx < EEL_STRING_MAX_USER_STRINGS ? m_eel_string_state->m_user_strings[idx] : NULL;
+  if (lenOut) *lenOut = fs ? fs->GetLength() : 0;
+  return fs ? fs->Get() : NULL;
 }
 const char *SX_Instance::GetNamedStringValue(const char *name, int *indexOut)
 {
@@ -2005,6 +2012,8 @@ SX_Instance::SX_Instance() : m_watch_pins(false), m_note_names(wdl_freefunc)
   m_gfx_ch = NULL;
   m_init_err=m_slider_err=m_onblock_err=m_serialize_err=m_sample_err=0;
   m_description_dirty = false;
+  m_generation = 0;
+  m_loaded_at = 0.0;
 }
 
 SX_Instance::~SX_Instance()
@@ -2034,6 +2043,8 @@ SX_Instance::~SX_Instance()
 
   NSEEL_VM_free(m_vm);
 
+  m_files.Empty(true,free);
+  m_files_failed.Empty(true,free);
   m_localfilenames.Empty(true,free);
   m_in_pinnames.Empty(true,free);
   m_out_pinnames.Empty(true,free);

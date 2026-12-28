@@ -241,7 +241,7 @@ void SX_Editor::SwitchTab(int idx, bool rel)
     m_parent->switchToEditor(idx);
 }
 
-FILE *scanForEffect(const char *fn, WDL_FastString *actualfn, const char *config_effectdir);
+FILE *scanForEffect(const char *fn, WDL_FastString *actualfn, const char *config_effectdir, WDL_PtrList<char> *files=NULL);
 
 FILE *SX_Editor::tryToFindOrCreateFile(const char *fnp, WDL_FastString *s)
 {
@@ -2669,6 +2669,29 @@ bool SX_Instance::reloadEditors(const WDL_PtrList<SX_Editor> *list)
   }
 
   return rv;
+}
+
+void SX_Instance::recompileExternal(int resetFlags)
+{
+  if (m_in_gfx) return; // DoRecompile() would fail
+
+  // the other program has finished writing, so there is no need to wait like autoReloadEditors()
+  WDL_PtrList<SX_Editor> changed;
+  for (int x = 0; x < m_editor_list.GetSize(); x ++)
+  {
+    SX_Editor *e = m_editor_list.Get(x);
+    if (!e->IsDirty() && e->checkExternalChange() != SX_Editor::EXTCHANGE_NONE) changed.Add(e);
+  }
+  reloadEditors(&changed);
+
+  SX_Editor *cur = m_editor_list.Get(m_editor_cur);
+  if (cur) cur->recompile(resetFlags); // displays the result
+  else
+  {
+    WDL_FastString str; // prevents a message box
+    DoRecompile(m_hwnd,resetFlags,&str);
+  }
+  if (plugin_register) plugin_register("jsfx_namecache_remove", (void*)m_full_actual_fn_used.Get());
 }
 
 WDL_DLGRET SX_Instance::_watchDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)

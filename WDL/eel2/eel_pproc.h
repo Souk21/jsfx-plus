@@ -39,6 +39,7 @@ public:
     for (int x = 0; x < m_code_handles.GetSize(); x ++)
       NSEEL_code_free((NSEEL_CODEHANDLE) m_code_handles.Get(x));
     m_literal_strings.Empty(true,free);
+    m_include_files.Empty(true,free);
     if (m_vm) NSEEL_VM_free(m_vm);
     m_suppress = NULL;
   }
@@ -176,6 +177,7 @@ public:
   static eel_function_table m_ftab;
   WDL_PtrList<void> m_code_handles;
   WDL_PtrList<const char> m_include_paths;
+  WDL_PtrList<char> m_include_files; // full path of every file include() opened or tried to open
 
   void add_line_inf(int output_linecnt, int lc)
   {
@@ -431,6 +433,11 @@ public:
           fullfn.Set(p);
           fullfn.Append(WDL_DIRCHAR_STR);
           fullfn.Append(fn);
+
+          int i = 0;
+          while (i < _this->m_include_files.GetSize() && strcmp(_this->m_include_files.Get(i),fullfn.Get())) i++;
+          if (i == _this->m_include_files.GetSize()) _this->m_include_files.Add(strdup(fullfn.Get()));
+
           FILE *fp = fopenUTF8(fullfn.Get(),"rb");
           if (fp)
           {

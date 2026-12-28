@@ -62,6 +62,9 @@
     <ClCompile Include=".\jsfx_api.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include=".\live_server.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include=".\miscfunc.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -89,6 +92,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include=".\jsfx_api.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include=".\live_server.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include=".\miscfunc.h">

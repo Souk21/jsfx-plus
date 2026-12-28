@@ -264,6 +264,7 @@ class SX_Instance
     void switchToEditor(int which);
     void autoReloadEditors(); // reloads unmodified editors whose files were changed by something else, and recompiles
     bool reloadEditors(const WDL_PtrList<SX_Editor> *list); // returns true if any were reloaded
+    void recompileExternal(int resetFlags); // same as recompiling from the IDE, but on behalf of another program. never prompts
 
     struct watchNameValue
     {
@@ -433,6 +434,12 @@ class SX_Instance
                    m_description; // writeable by thread, use m_string_sermutex
     bool m_description_dirty; // if written by #dbg_desc
 
+    // information about the running code, for live_server.cpp. only used by the main thread
+    int m_generation; // incremented when the code is replaced
+    double m_loaded_at; // unix time in ms, before the code was read from disk
+    WDL_PtrList<char> m_files; // full paths of everything LoadEffect() opened or tried to open
+    WDL_PtrList<char> m_files_failed; // same, for the last attempt if it left the code unchanged
+
     void getSliderText(int s, char *buf, int buflen, EEL_F* vin=0);
     int sliderIsEnum(int s);  // >0 if param is selected from a dropdown
 
@@ -460,7 +467,8 @@ class SX_Instance
 
     EEL_F *GetNamedVar(const char *s, bool createIfNotExists, EEL_F *altOut); // override for thread-check
     const char *GetStringForIndex(EEL_F idx, WDL_FastString **p=NULL, bool is_for_write=false);
-    const char *EnumerateNamedStrings(int idx, const char **name);
+    const char *EnumerateNamedStrings(int idx, const char **name, int *lenOut=NULL);
+    const char *GetUserString(int idx, int *lenOut) const; // NULL if never used. unlike GetStringForIndex(), never allocates
     const char *GetNamedStringValue(const char *name, int *indexOut);
     void update_var_names(); // calls m_eel_string_state->update_named_vars()
 

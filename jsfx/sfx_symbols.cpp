@@ -23,8 +23,8 @@
 #include "sfx_symbols.h"
 
 // effectload.cpp
-FILE *scanForEffect(const char *fn, WDL_FastString *actualfn, const char *config_effectdir);
-FILE *openImportFromSamePath(const char *name, const char *importing_fn, WDL_FastString *fnout);
+FILE *scanForEffect(const char *fn, WDL_FastString *actualfn, const char *config_effectdir, WDL_PtrList<char> *files=NULL);
+FILE *openImportFromSamePath(const char *name, const char *importing_fn, WDL_FastString *fnout, WDL_PtrList<char> *files=NULL);
 int get_slider_from_name(const char *str, char endc, int *outlen);
 
 static bool is_ident_start(char c) { return c == '_' || c == '#' || isalpha_safe(c); }

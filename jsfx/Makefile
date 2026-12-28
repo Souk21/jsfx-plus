@@ -69,7 +69,7 @@ ifeq ($(ARCH),x86_64)
 endif
 
 JSFX_OBJS = effectload.o effectproc.o jsfx_api.o miscfunc.o sfxui.o wndsize.o
-JSFX_OBJS += sfx_edit.o sfx_symbols.o curses_win32.o eel_edit.o curses_editor.o
+JSFX_OBJS += live_server.o sfx_edit.o sfx_symbols.o curses_win32.o eel_edit.o curses_editor.o
 
 res.rc_mac_dlg: res.rc
 	../WDL/swell/swell_resgen.pl --quiet res.rc

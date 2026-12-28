@@ -378,6 +378,7 @@
     <ClCompile Include=".\effectload.cpp" />
     <ClCompile Include=".\effectproc.cpp" />
     <ClCompile Include=".\jsfx_api.cpp" />
+    <ClCompile Include=".\live_server.cpp" />
     <ClCompile Include=".\miscfunc.cpp" />
     <ClCompile Include=".\sfx_edit.cpp" />
     <ClCompile Include=".\sfx_symbols.cpp" />
@@ -393,6 +394,7 @@
     <ClInclude Include=".\effectproc.h" />
     <ClInclude Include=".\jesusonic.h" />
     <ClInclude Include=".\jsfx_api.h" />
+    <ClInclude Include=".\live_server.h" />
     <ClInclude Include=".\miscfunc.h" />
     <ClInclude Include=".\sfxui.h" />
   </ItemGroup>

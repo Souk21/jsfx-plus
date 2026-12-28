@@ -9,6 +9,7 @@
 #include "sfxui.h"
 
 #include "jsfx_api.h"
+#include "live_server.h"
 
 #include "resource.h"
 
@@ -26,12 +27,12 @@ __attribute__((visibility("default"))) jsfxAPI JesusonicAPI=
 {
   JSFX_API_VERSION_CURRENT,
 
-  sx_createInstance,
+  live_createInstance,
   sx_processSamples,
   sx_createUI,
   sx_getUIwnd,
   sx_deleteUI,
-  sx_destroyInstance,
+  live_destroyInstance,
   sx_getEffectName,
   sx_loadState,
   sx_saveState,
@@ -42,7 +43,7 @@ __attribute__((visibility("default"))) jsfxAPI JesusonicAPI=
   sx_setParmVal,
   sx_set_midi_ctx,
 
-  sx_provideAPIFunctionGetter,
+  live_provideAPIFunctionGetter,
 
   sx_loadSerState,
   sx_saveSerState,

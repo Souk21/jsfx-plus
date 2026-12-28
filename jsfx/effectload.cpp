@@ -15,6 +15,9 @@
 #include <sys/types.h>
 #include <stdarg.h>
 #include <fcntl.h>
+#ifndef _WIN32
+#include <sys/time.h>
+#endif
 
 #include "sfxui.h"
 #include "../WDL/dirscan.h"
@@ -27,7 +30,28 @@
 
 #include "../WDL/eel2/eel_pproc.h"
 
-FILE *scanForEffect(const char *fn, WDL_FastString *actualfn, const char *config_effectdir);
+// files is optional, any files which were opened or missing are added to it
+FILE *scanForEffect(const char *fn, WDL_FastString *actualfn, const char *config_effectdir, WDL_PtrList<char> *files);
+
+static void addToFileList(WDL_PtrList<char> *files, const char *fn) // files can be NULL
+{
+  if (!files) return;
+  for (int x = 0; x < files->GetSize(); x ++) if (!strcmp(files->Get(x),fn)) return;
+  files->Add(strdup(fn));
+}
+
+static double getUnixTimeMs()
+{
+#ifdef _WIN32
+  FILETIME ft;
+  GetSystemTimeAsFileTime(&ft);
+  return floor((ft.dwHighDateTime * 4294967296.0 + ft.dwLowDateTime) / 10000.0) - 11644473600000.0;
+#else
+  struct timeval tv={0,};
+  gettimeofday(&tv,NULL);
+  return tv.tv_sec * 1000.0 + tv.tv_usec / 1000;
+#endif
+}
 
 double flexi_atof(const char *p)
 {
@@ -119,8 +143,8 @@ static int recurseFindEffect(const char *root, const char *subdir, const char *f
   return 0;
 }
 
-// looks for an import in the directory of the file importing it.
-FILE *openImportFromSamePath(const char *name, const char *importing_fn, WDL_FastString *fnout)
+// looks for an import in the directory of the file importing it. files is optional, see scanForEffect()
+FILE *openImportFromSamePath(const char *name, const char *importing_fn, WDL_FastString *fnout, WDL_PtrList<char> *files)
 {
   FILE *fp=NULL;
   const char *ptr = name;
@@ -135,6 +159,7 @@ FILE *openImportFromSamePath(const char *name, const char *importing_fn, WDL_Fas
       if (fnout->GetLength())
       {
         fnout->Append(ptr);
+        addToFileList(files,fnout->Get());
         fp=fopenUTF8(fnout->Get(),"rb");
       }
     }
@@ -202,7 +227,7 @@ struct effectLoadState
   // errors and warnings are added to inst, which is otherwise not modified
   bool load(FILE *fp, SX_Instance *inst, WDL_PtrList<char> *includestack,
             WDL_PtrList<effectLoadState> *importStates, const char *config_effectdir, EEL2_PreProcessor &pre_proc,
-            WDL_PtrList<effectConfigItem> *config_items
+            WDL_PtrList<effectConfigItem> *config_items, WDL_PtrList<char> *files
             );
 };
 
@@ -222,7 +247,8 @@ int get_slider_from_name(const char *str, char endc, int *outlen)
 
 bool effectLoadState::load(FILE *effect_fp, SX_Instance *inst, WDL_PtrList<char> *includestack,
                            WDL_PtrList<effectLoadState> *importStates, const char *config_effectdir,
-                           EEL2_PreProcessor &pre_proc,  WDL_PtrList<effectConfigItem> *config_items)
+                           EEL2_PreProcessor &pre_proc,  WDL_PtrList<effectConfigItem> *config_items,
+                           WDL_PtrList<char> *files)
 {
   int linemode=-1;
   int linepos=0;
@@ -554,9 +580,9 @@ bool effectLoadState::load(FILE *effect_fp, SX_Instance *inst, WDL_PtrList<char>
       {
         WDL_FastString s;
         // first try same path as loading effect
-        FILE *fp = openImportFromSamePath(p,includestack->Get(includestack->GetSize()-1),&s);
+        FILE *fp = openImportFromSamePath(p,includestack->Get(includestack->GetSize()-1),&s,files);
         // otherwise scan logic
-        if (!fp) fp = scanForEffect(p,&s,config_effectdir);
+        if (!fp) fp = scanForEffect(p,&s,config_effectdir,files);
 
         if (!fp)
         {
@@ -576,7 +602,7 @@ bool effectLoadState::load(FILE *effect_fp, SX_Instance *inst, WDL_PtrList<char>
 
             WDL_TypedBuf<int> bk = pre_proc.m_line_tab; // save copies of our line table
             pre_proc.m_line_tab.Resize(0);
-            n->load(fp,inst,includestack,importStates,config_effectdir,pre_proc, NULL);
+            n->load(fp,inst,includestack,importStates,config_effectdir,pre_proc, NULL, files);
             n->pproc_line_inf = pre_proc.m_line_tab; // save the line table
 
             pre_proc.m_line_tab = bk;
@@ -781,7 +807,7 @@ reprocess:
   return true;
 }
 
-FILE *scanForEffect(const char *fn, WDL_FastString *actualfn, const char *config_effectdir)
+FILE *scanForEffect(const char *fn, WDL_FastString *actualfn, const char *config_effectdir, WDL_PtrList<char> *files)
 {
 
   actualfn->Set(config_effectdir);
@@ -792,6 +818,7 @@ FILE *scanForEffect(const char *fn, WDL_FastString *actualfn, const char *config
 
   if (!strstr(fn,".."))
   {
+    addToFileList(files,actualfn->Get());
   // make sure we're opening a file
 #ifndef _WIN32
     struct stat statbuf;
@@ -814,6 +841,7 @@ FILE *scanForEffect(const char *fn, WDL_FastString *actualfn, const char *config
       actualfn->Set(config_effectdir);
       actualfn->Append("/");
       actualfn->Append(sub.Get());
+      addToFileList(files,actualfn->Get());
 
       fp=fopenUTF8(actualfn->Get(),"r");
     }
@@ -879,8 +907,10 @@ bool SX_Instance::LoadEffect(const char *fn, int resetFlags, WDL_PtrList<void> *
   if (!fn[0]) return false;
 
   WDL_FastString actualfn;
+  const double load_time = getUnixTimeMs();
   clearLastMessages();
-  FILE *fp = scanForEffect(fn,&actualfn,m_effectdir.Get());
+  m_files_failed.Empty(true,free);
+  FILE *fp = scanForEffect(fn,&actualfn,m_effectdir.Get(),&m_files_failed);
   if (!fp)
   {
     setLastError(NULL,"File not found loading effect '%s'",fn);
@@ -909,11 +939,14 @@ bool SX_Instance::LoadEffect(const char *fn, int resetFlags, WDL_PtrList<void> *
   st.Add(strdup(actualfn.Get()));
 
   ls.fullfn.Set(actualfn.Get());
-  const bool parsed = ls.load(fp,this,&st,&impstates,m_effectdir.Get(),pre_proc, &config_items);
+  const bool parsed = ls.load(fp,this,&st,&impstates,m_effectdir.Get(),pre_proc, &config_items, &m_files_failed);
   ls.pproc_line_inf = pre_proc.m_line_tab;
   st.Empty(true,free);
 
   if (fp) fclose(fp);
+
+  for (x = 0; x < pre_proc.m_include_files.GetSize(); x ++)
+    addToFileList(&m_files_failed,pre_proc.m_include_files.Get(x));
 
   if (!parsed && hwnd_for_destroy)
   {
@@ -927,6 +960,12 @@ bool SX_Instance::LoadEffect(const char *fn, int resetFlags, WDL_PtrList<void> *
   m_config_items.Empty(true);
   for (x = 0; x < config_items.GetSize(); x ++) m_config_items.Add(config_items.Get(x));
   config_items.Empty(); // m_config_items takes ownership
+
+  m_generation++;
+  m_loaded_at = load_time;
+  m_files.Empty(true,free);
+  m_files = m_files_failed;
+  m_files_failed.Empty(); // m_files takes ownership
 
   if (ls.has_no_inputs) ls.in_pins.Empty(true,free);
   if (ls.has_no_outputs) ls.out_pins.Empty(true,free);
