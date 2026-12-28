@@ -1,0 +1,5 @@
+*.o
+*.dylib
+*.so
+/jsfx/res.rc_mac_dlg
+/jsfx/res.rc_mac_menu
