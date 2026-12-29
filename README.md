@@ -25,7 +25,13 @@ The JSFX language is unchanged, so effects stay compatible with REAPER's built-i
 
 ### ReaPack
 
-Coming soon.
+In REAPER, go to Extensions > ReaPack > Import repositories, and paste this URL:
+
+   ```
+   https://github.com/Souk21/jsfx-plus/raw/main/index.xml
+   ```
+
+Go to Extensions > ReaPack > Browse packages, search for `JSFX+`, then right-click it and choose Install. Click OK to apply, then restart REAPER.
 
 ### Manual
 
@@ -42,6 +48,8 @@ xattr -d com.apple.quarantine reaper_jsfxplus-macos-universal.dylib
 ### Disable or uninstall
 
 To go back to REAPER's own JSFX without uninstalling, uncheck Extensions > JSFX+ > Enabled and restart REAPER.
+
+To uninstall with ReaPack, right-click JSFX+ in Extensions > ReaPack > Browse packages, choose Uninstall, click OK and restart REAPER.
 
 To uninstall a manual install, delete the file from `UserPlugins` and restart REAPER.
 
