@@ -1,41 +1,137 @@
-# jsfx
-JSFX
+# JSFX+
 
-This is the source code to JSFX (originally known as JesuSonic) the real-time programmable FX system. The historical web page for Jesusonic is here: https://www.cockos.com/jsfx/
+JSFX+ is a mod of REAPER's [JSFX](https://github.com/justinfrankel/jsfx) with a better IDE, and live access to running effects from [JSFX+ for VS Code](https://github.com/Souk21/jsfx-lint/blob/HEAD/editors/vscode/README.md).
 
-Development of JSFX began in 2004: it was a text-mode, linux-only, standalone processor application. In the decades since, it has evolved to be module loaded by REAPER, the text-mode UI has gradually been eliminated in favor of modern windowing systems, and many new features have been added.
+The JSFX language is unchanged, so effects stay compatible with REAPER's built-in JSFX.
 
-This source release includes:
+## Features
 
-- Code to compile jsfx.dll/jsfx.so/jsfx.dylib, via jsfx/Makefile (macOS/Linux) and jsfx.vcxproj (VS2013, can easily be updated for newer VS), which can allow one to modify REAPER's built-in JSFX support.
+- **Readable help and errors:** scroll or click to see the full text
+- **Memory view:** any range of local memory or `gmem`, as numbers or a graph
+- **Watchlist:** pin variables and evaluate expressions, e.g. `buf[pos] * 2`
+- **Profiler:** average and peak time of each @section
+- **REPL:** run code in the live effect
+- **Safer recompiling:** preprocessor and `config:` errors no longer reset the sliders
+- **Better search:** results while typing, match count, highlighted matches
+- **Navigation:** autocomplete, function help and go to definition work across imported files
+- **Editing:** macOS text shortcuts, move and delete lines, cursor history
+- **Better scrolling:** independent of the cursor, and horizontal with a trackpad or <kbd>Shift</kbd> + mouse wheel
+- **Highlighting:** unused variables are dimmed, other occurrences of the word at the cursor are highlighted
+- **Better errors:** correct line numbers in imported sections, and warnings no longer hide errors
+- **Live reload:** recompile when a file is changed by another program
+- **VS Code:** with [the VSCode extension](https://github.com/Souk21/jsfx-lint/blob/HEAD/editors/vscode/README.md), view variables and memory, run code and recompile from the editor
 
-- Legacy ReaJS VST2: jsfx/reajs-vst2: updated for latest JSFX features; Windows only, requires VST2 SDK.
+## Install
 
-## Building and installing as a REAPER extension
+### ReaPack
 
-The modified library can be loaded from REAPER's `UserPlugins` folder, without changing the REAPER application. On macOS and Linux:
+Coming soon.
+
+### Manual
+
+1. Download the file for your platform from the [releases](../../releases) page.
+2. Put it in the `UserPlugins` folder of REAPER's resource path (Options > Show REAPER resource path).
+3. Restart REAPER.
+
+If macOS blocks it, run this in the `UserPlugins` folder, then restart REAPER:
+
+```sh
+xattr -d com.apple.quarantine reaper_jsfxplus-macos-universal.dylib
+```
+
+### Disable or uninstall
+
+To go back to REAPER's own JSFX without uninstalling, uncheck Extensions > JSFX+ > Enabled and restart REAPER.
+
+To uninstall a manual install, delete the file from `UserPlugins` and restart REAPER.
+
+## Usage
+
+### Shortcuts
+
+| Action | macOS | Windows / Linux |
+| --- | --- | --- |
+| Next tab | <kbd>Ctrl</kbd> + <kbd>Tab</kbd> | <kbd>Ctrl</kbd> + <kbd>Tab</kbd> |
+| Previous tab | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Tab</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Tab</kbd> |
+| Go to definition | <kbd>Cmd</kbd> + <kbd>Double-click</kbd> | <kbd>Ctrl</kbd> + <kbd>Double-click</kbd> |
+| Cursor history, back / forward | <kbd>Cmd</kbd> + <kbd>Opt</kbd> + <kbd>←</kbd> / <kbd>→</kbd> | <kbd>Alt</kbd> + <kbd>←</kbd> / <kbd>→</kbd> |
+| Move lines | <kbd>Opt</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd> | <kbd>Alt</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd> |
+| Delete lines | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd> |
+| Find: next match | <kbd>Enter</kbd> | <kbd>Enter</kbd> |
+| Find: previous match | <kbd>Shift</kbd> + <kbd>Enter</kbd> | <kbd>Shift</kbd> + <kbd>Enter</kbd> |
+| Find: toggle match case | <kbd>Cmd</kbd> + <kbd>Opt</kbd> + <kbd>C</kbd> | <kbd>Alt</kbd> + <kbd>C</kbd> |
+| Find: toggle whole word | <kbd>Cmd</kbd> + <kbd>Opt</kbd> + <kbd>W</kbd> | <kbd>Alt</kbd> + <kbd>W</kbd> |
+| Find: cycle through search modes | <kbd>↑</kbd> / <kbd>↓</kbd> | <kbd>↑</kbd> / <kbd>↓</kbd> |
+| Variable filter: add as watch expression | <kbd>Cmd</kbd> + <kbd>Enter</kbd> | <kbd>Ctrl</kbd> + <kbd>Enter</kbd> |
+| REPL: previous / next command | <kbd>↑</kbd> / <kbd>↓</kbd> | <kbd>↑</kbd> / <kbd>↓</kbd> |
+
+On macOS, the standard text shortcuts also work: <kbd>Cmd</kbd> or <kbd>Opt</kbd> with arrows, <kbd>Backspace</kbd> and <kbd>Delete</kbd>, and <kbd>Ctrl</kbd> + <kbd>A</kbd> / <kbd>E</kbd> / <kbd>B</kbd> / <kbd>F</kbd> / <kbd>N</kbd> / <kbd>P</kbd> / <kbd>D</kbd> / <kbd>K</kbd>.
+
+### Live reload
+
+> [!NOTE]
+> This is not needed if you use JSFX+ for VSCode
+
+To use another editor, check **Live reload** in the side panel of the IDE (off by default). When a file changes on disk, it is reloaded and the effect is recompiled.
+
+- The IDE must stay open, and only files open in its tabs are watched. To watch an imported file, open it in a tab.
+- If the file has unsaved edits in the IDE, you are asked before reloading.
+
+## Build
+
+On macOS and Linux (x86_64 also needs `nasm`):
 
 ```sh
 cd jsfx
-make              # builds jsfx.dylib or jsfx.so. x86_64 also needs nasm
-make install      # builds if needed, and copies it to UserPlugins/reaper_jsfxplus.dylib (or .so)
-make uninstall    # deletes it, which restores REAPER's own JSFX
+make install      # builds, and copies the library to UserPlugins
+make uninstall
 ```
 
-- Restart REAPER after installing or uninstalling.
-- For a portable install, pass its folder: `make install REAPER_RESOURCE_PATH=/path/to/REAPER`.
-- The library is built for the architecture of the current machine, which must match the one REAPER runs as.
+For a portable install, use `make install REAPER_RESOURCE_PATH=/path/to/REAPER`.
 
-On Windows, build `jsfx/jsfx.vcxproj` and copy the resulting DLL to `UserPlugins\reaper_jsfxplus.dll`.
+On Windows, build `jsfx/jsfx.vcxproj` and copy the DLL to `UserPlugins\reaper_jsfxplus.dll`.
 
-### Enabling and disabling
+The library must match the architecture REAPER runs as. Restart REAPER after installing or uninstalling.
 
-Use Extensions > JSFX+ > Enabled, or the action "JSFX+: Toggle enabled". The change applies the next time REAPER starts, because effects that are already loaded can't be moved from one library to the other. The setting is saved in `reaper.ini` (`enabled` in `[jsfxplus]`).
+## Release a new version
 
-When disabled, the extension only registers this menu item and action. It leaves REAPER's own JSFX untouched, and starts no timer or server.
+Requires [reapack-index](https://github.com/cfillion/reapack-index) 1.2.6 or later (`gem install reapack-index`).
 
-### How it works
+1. Add a `# <version>` section at the top of [CHANGELOG.md](CHANGELOG.md), e.g. `# 1.1`.
+2. Copy the version and changes to the ReaPack package, then check it:
 
-REAPER always loads its own JSFX library first, and calls it through the function table that it exports (`JesusonicAPI`). The extension's entry point, `ReaperPluginEntry` in `jsfx/jsfx_api.cpp`, overwrites that table with its own. This relies on undocumented behavior, checked by disassembling REAPER 7.86 for macOS (x86_64), so a REAPER update could break it.
+   ```sh
+   Extension/update.pl
+   reapack-index --check --ignore WDL
+   ```
 
-Both libraries stay loaded, so the code editor's control has its own class name (`JSFXPlusCursesWindow`, instead of `WDLCursesWindow`). Keep it when merging WDL. REAPER uses the original name to know that the editor is a text field, and not run global shortcuts while typing: on macOS/Linux the control reports that name once created, on Windows a `hwnd_info` hook does the job.
+3. Commit, then push the commit and a tag:
+
+   ```sh
+   git add CHANGELOG.md Extension
+   git commit -m "Release 1.1"
+   git tag 1.1
+   git push origin main 1.1
+   ```
+
+   The tag must be identical to the version, without a `v` prefix, because the ReaPack download links use it. Pushing any tag starts a release.
+
+4. Wait for the [release workflow](../../actions/workflows/release.yml) to publish the binaries on the [releases](../../releases) page.
+5. Update the ReaPack index and push it. This makes the version available in ReaPack, so don't do it before the binaries are published:
+
+   ```sh
+   reapack-index --ignore WDL --commit
+   git push origin main
+   ```
+
+   The first time, also pass `--name JSFX+` to name the repository.
+
+To test the build on all platforms without releasing, run the release workflow manually from the Actions tab.
+
+## How it works
+
+REAPER loads its own JSFX library first, and calls it through a table of functions. JSFX+ replaces that table with its own when it loads. This is undocumented behavior, so a REAPER update could break it.
+
+## License
+
+[LGPL 2.1](LICENSE), same as JSFX.
