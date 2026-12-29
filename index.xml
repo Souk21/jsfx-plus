@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<index version="1" name="JSFX+" commit="48ca3c625762c808792450ce6633c2f98dddc7a3">
+<index version="1" name="JSFX+" commit="d58469db584baa582d9d7f4eb706d7367cd42453">
   <category name="Extension">
     <reapack name="reaper_jsfxplus.ext" type="extension" desc="JSFX+: improved JSFX IDE and live server">
       <metadata>
@@ -84,6 +84,19 @@ Fixed:
         <source platform="win64" file="reaper_jsfxplus.dll">https://github.com/souk21/jsfx-plus/releases/download/1.0/reaper_jsfxplus-windows-x64.dll</source>
         <source platform="win32" file="reaper_jsfxplus.dll">https://github.com/souk21/jsfx-plus/releases/download/1.0/reaper_jsfxplus-windows-x86.dll</source>
         <source platform="windows-arm64ec" file="reaper_jsfxplus.dll">https://github.com/souk21/jsfx-plus/releases/download/1.0/reaper_jsfxplus-windows-arm64ec.dll</source>
+      </version>
+      <version name="1.0.1" author="Souk21" time="2026-12-29T15:41:24Z">
+        <changelog><![CDATA[Fixed:
+
+- Wrong background color in the left margin of expanded function help]]></changelog>
+        <source platform="darwin" file="reaper_jsfxplus.dylib">https://github.com/souk21/jsfx-plus/releases/download/1.0.1/reaper_jsfxplus-macos-universal.dylib</source>
+        <source platform="linux64" file="reaper_jsfxplus.so">https://github.com/souk21/jsfx-plus/releases/download/1.0.1/reaper_jsfxplus-linux-x86_64.so</source>
+        <source platform="linux32" file="reaper_jsfxplus.so">https://github.com/souk21/jsfx-plus/releases/download/1.0.1/reaper_jsfxplus-linux-i686.so</source>
+        <source platform="linux-aarch64" file="reaper_jsfxplus.so">https://github.com/souk21/jsfx-plus/releases/download/1.0.1/reaper_jsfxplus-linux-aarch64.so</source>
+        <source platform="linux-armv7l" file="reaper_jsfxplus.so">https://github.com/souk21/jsfx-plus/releases/download/1.0.1/reaper_jsfxplus-linux-armv7l.so</source>
+        <source platform="win64" file="reaper_jsfxplus.dll">https://github.com/souk21/jsfx-plus/releases/download/1.0.1/reaper_jsfxplus-windows-x64.dll</source>
+        <source platform="win32" file="reaper_jsfxplus.dll">https://github.com/souk21/jsfx-plus/releases/download/1.0.1/reaper_jsfxplus-windows-x86.dll</source>
+        <source platform="windows-arm64ec" file="reaper_jsfxplus.dll">https://github.com/souk21/jsfx-plus/releases/download/1.0.1/reaper_jsfxplus-windows-arm64ec.dll</source>
       </version>
     </reapack>
   </category>
