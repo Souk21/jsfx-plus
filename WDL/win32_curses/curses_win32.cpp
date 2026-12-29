@@ -786,9 +786,9 @@ LRESULT CALLBACK cursesWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
                   const win32CursesFB *row = ctx->m_framebuffer + y * ctx->cols;
                   attr = row[0]>>24;
 
-                  // in panes, only extend the color of the first column if it spans the line (not selections etc)
+                  // in panes, only extend the color of the first column if it spans the line (not selections etc). ignore bold, expanded help is bold text on a non-bold fill
                   if (((y >= paney[0] && y < paney[0]+paneh[0]) || (y >= paney[1] && y < paney[1]+paneh[1])) &&
-                      attr != (int)(row[ctx->cols-1]>>24)) attr = 0;
+                      ((attr ^ (int)(row[ctx->cols-1]>>24)) & ~A_BOLD)) attr = 0;
                 }
                 RECT tr = { updr.left, y*ctx->m_font_h, leftmarg, (y+1)*ctx->m_font_h };
                 FillRect(hdc, &tr, bgbrushes[attr&((COLOR_PAIRS << NUM_ATTRBITS)-1)]);
