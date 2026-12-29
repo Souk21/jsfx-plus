@@ -193,6 +193,40 @@ static int xlateMacEditKey(WPARAM wParam, LPARAM lParam)
   }
   return ERR;
 }
+#else
+// returns ERR if not an editing shortcut. for WM_KEYDOWN, or WM_SYSKEYDOWN (alt+key on Windows)
+static int xlateEditKey(WPARAM wParam, LPARAM lParam)
+{
+#ifndef _WIN32
+  if (!(lParam & FVIRTKEY)) return ERR; // virtual key codes overlap with characters, e.g. VK_DOWN is '('
+#endif
+  const bool ctrl = !!(GetAsyncKeyState(VK_CONTROL)&0x8000);
+  const bool alt = !!(GetAsyncKeyState(VK_MENU)&0x8000);
+  const bool shift = !!(GetAsyncKeyState(VK_SHIFT)&0x8000);
+
+  // ctrl+alt is not used, because it's the same as AltGr on Windows
+  if (ctrl && shift && !alt)
+  {
+    if (wParam == 'K') return KEY_DELETE_LINES;
+  }
+  else if (alt && !ctrl && !shift)
+  {
+#ifdef _WIN32
+    // not from the numeric keypad, which is used with alt to type character codes
+    if (wParam >= VK_LEFT && wParam <= VK_DOWN && !(lParam & (1<<24))) return ERR;
+#endif
+    switch (wParam)
+    {
+      case VK_LEFT: return KEY_NAV_BACK;
+      case VK_RIGHT: return KEY_NAV_FORWARD;
+      case VK_UP: return KEY_MOVE_LINES_UP;
+      case VK_DOWN: return KEY_MOVE_LINES_DOWN;
+      case 'C': return KEY_FIND_TOGGLE_CASE;
+      case 'W': return KEY_FIND_TOGGLE_WORD;
+    }
+  }
+  return ERR;
+}
 #endif
 
 static LRESULT xlateKey(int msg, WPARAM wParam, LPARAM lParam)
@@ -200,6 +234,13 @@ static LRESULT xlateKey(int msg, WPARAM wParam, LPARAM lParam)
 #ifdef __APPLE__
   const int editkey = xlateMacEditKey(wParam,lParam);
   if (editkey != ERR) return editkey;
+#else
+  if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
+  {
+    const int editkey = xlateEditKey(wParam,lParam);
+    if (editkey != ERR) return editkey;
+    if (msg == WM_SYSKEYDOWN) return ERR;
+  }
 #endif
 
   if (msg == WM_KEYDOWN)
@@ -304,6 +345,18 @@ static LRESULT xlateKey(int msg, WPARAM wParam, LPARAM lParam)
 }
 
 
+static void queueKey(win32CursesCtx *ctx, int a)
+{
+  const int qsize = sizeof(ctx->m_kb_queue)/sizeof(ctx->m_kb_queue[0]);
+  if (ctx->m_kb_queue_valid>=qsize) // queue full, dump an old event!
+  {
+    ctx->m_kb_queue_valid--;
+    ctx->m_kb_queue_pos++;
+  }
+
+  ctx->m_kb_queue[(ctx->m_kb_queue_pos + ctx->m_kb_queue_valid++) & (qsize-1)] = a;
+}
+
 static void m_reinit_framebuffer(win32CursesCtx *ctx)
 {
   if (!ctx) return;
@@ -354,6 +407,8 @@ LRESULT CALLBACK cursesWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
     uMsg=WM_MOUSEWHEEL;
     wParam<<=16;
   }
+
+  static bool s_ignore_syschar; // the last WM_SYSKEYDOWN was a shortcut
 #endif
 
   if (ctx) switch (uMsg)
@@ -374,19 +429,21 @@ LRESULT CALLBACK cursesWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
 
     {
       const int a=(int)xlateKey(uMsg,wParam,lParam);
-      if (a != ERR)
-      {
-        const int qsize = sizeof(ctx->m_kb_queue)/sizeof(ctx->m_kb_queue[0]);
-        if (ctx->m_kb_queue_valid>=qsize) // queue full, dump an old event!
-        {
-          ctx->m_kb_queue_valid--;
-          ctx->m_kb_queue_pos++;
-        }
-
-        ctx->m_kb_queue[(ctx->m_kb_queue_pos + ctx->m_kb_queue_valid++) & (qsize-1)] = a;
-      }
+      if (a != ERR) queueKey(ctx,a);
     }
   return 0;
+#ifdef _WIN32
+  case WM_SYSKEYDOWN:
+    {
+      const int a=(int)xlateKey(uMsg,wParam,lParam);
+      s_ignore_syschar = a != ERR;
+      if (a != ERR) queueKey(ctx,a);
+    }
+  break; // DefWindowProc() needs to see the key, or releasing alt would activate the menu
+  case WM_SYSCHAR:
+    if (s_ignore_syschar) return 0; // avoid beep
+  break;
+#endif
   case WM_KEYUP:
   return 0;
   case WM_GETMINMAXINFO:

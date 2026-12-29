@@ -208,7 +208,7 @@ void __init_pair(win32CursesCtx *ctx, int p, int b, int f);
 
 #endif
 
-// macOS-style editing commands. curses_win32.cpp translates key combinations to these when the key is
+// editing commands. curses_win32.cpp translates key combinations to these when the key is
 // pressed. Values are above the unicode range, so they can't be confused with typed characters.
 enum
 {
