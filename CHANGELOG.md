@@ -1,3 +1,9 @@
+# 1.0.1
+
+## Fixed
+
+- Wrong background color in the left margin of expanded function help
+
 # 1.0
 
 Initial release.
