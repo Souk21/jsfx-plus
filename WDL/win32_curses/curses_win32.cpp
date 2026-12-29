@@ -493,6 +493,16 @@ LRESULT CALLBACK cursesWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
 
       return 1;
     }
+#ifndef __APPLE__ // macOS does this itself
+    if (uMsg == WM_MOUSEWHEEL && (GetAsyncKeyState(VK_SHIFT)&0x8000) && !(GetAsyncKeyState(VK_CONTROL)&0x8000))
+    {
+      // shift+wheel scrolls horizontally, wheel up scrolls left
+      uMsg = WM_MOUSEHWHEEL;
+#ifdef _WIN32
+      wParam = MAKEWPARAM(LOWORD(wParam), -(int)(short)HIWORD(wParam)); // positive is right. for SWELL, positive is left
+#endif
+    }
+#endif
     if (ctx->want_left_margin && uMsg != WM_MOUSEWHEEL && uMsg != WM_MOUSEHWHEEL && uMsg != WM_CAPTURECHANGED)
       lParam = MAKELPARAM((short)LOWORD(lParam) - curses_get_left_margin(ctx), HIWORD(lParam));
     if (ctx && ctx->onMouseMessage) return ctx->onMouseMessage(ctx->user_data,hwnd,uMsg,wParam,lParam);
