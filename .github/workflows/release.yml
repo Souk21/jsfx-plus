@@ -132,5 +132,7 @@ jobs:
 
           On macOS, the library isn't notarized. If macOS blocks it, run this in the \`UserPlugins\` folder: \`xattr -d com.apple.quarantine reaper_jsfxplus-macos-universal.dylib\`
 
+          See the [changelog]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md) for what's new.
+
           NOTES
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
