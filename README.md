@@ -4,6 +4,11 @@ JSFX+ is a mod of REAPER's [JSFX](https://github.com/justinfrankel/jsfx) with a 
 
 The JSFX language is unchanged, so effects stay compatible with REAPER's built-in JSFX.
 
+Reapack link:
+```
+https://github.com/Souk21/jsfx-plus/raw/main/index.xml
+```
+
 ## Features
 
 - **Readable help and errors:** scroll or click to see the full text
@@ -20,6 +25,12 @@ The JSFX language is unchanged, so effects stay compatible with REAPER's built-i
 - **Better errors:** correct line numbers in imported sections, and warnings no longer hide errors
 - **Live reload:** recompile when a file is changed by another program
 - **VS Code:** with [the VSCode extension](https://github.com/Souk21/jsfx-lint/blob/HEAD/editors/vscode/README.md), view variables and memory, run code and recompile from the editor
+
+![Watch List](img/watchlist.png)
+![Graph View](img/graphview.png)
+![Scrollable Help](img/getchar.gif)
+![Profiler](img/profiler.png)
+![REPL](img/repl.png)
 
 ## Install
 
