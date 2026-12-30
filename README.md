@@ -44,6 +44,14 @@ In REAPER, go to Extensions > ReaPack > Import repositories, and paste this URL:
 
 Go to Extensions > ReaPack > Browse packages, search for `JSFX+`, then right-click it and choose Install. Click OK to apply, then restart REAPER.
 
+### REAPER package
+
+Requires REAPER 7.86 or later.
+
+1. Download `reaper_jsfxplus.ReaperPkg` from the [releases](../../releases) page. It contains all platforms.
+2. Drop it on the REAPER window and confirm.
+3. Restart REAPER.
+
 ### Manual
 
 1. Download the file for your platform from the [releases](../../releases) page.

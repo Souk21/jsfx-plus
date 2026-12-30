@@ -1,3 +1,7 @@
+# 1.0.2
+
+- Add .ReaperPkg
+
 # 1.0.1
 
 ## Fixed
